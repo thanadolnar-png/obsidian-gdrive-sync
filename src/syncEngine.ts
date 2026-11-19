@@ -3,10 +3,12 @@ import { GoogleDriveClient } from "./driveClient";
 import { md5ArrayBuffer } from "./md5";
 import {
   GDriveSyncSettings,
+  isPathInSelectedScope,
   RemoteFileEntry,
   SHARED_HISTORY_FILENAME,
   SharedSyncHistoryEntry,
   SharedSyncMetadata,
+  shouldTraverseRemoteFolder,
   SyncFileRecord,
   SyncProgressState,
   SyncResultSummary,
@@ -160,6 +162,39 @@ export class SyncEngine {
     return metadata;
   }
 
+  public async fetchAvailableRemoteFolders(): Promise<string[]> {
+    const settings = this.getSettings();
+    const vaultName = (settings.vaultFolderName || this.app.vault.getName()).trim();
+    const vaultRootId = await this.drive.ensureVaultRootFolder(settings.remoteRootFolder, vaultName);
+    settings.rootFolderIdCache = vaultRootId;
+    return await this.drive.listRemoteFolders(vaultRootId, 2);
+  }
+
+  public async cleanUnselectedLocalFiles(): Promise<number> {
+    const settings = this.getSettings();
+    if (settings.syncScopeMode !== "selected") {
+      return 0;
+    }
+    const ignoreMatchers = this.compileIgnoreMatchers(settings.ignorePatterns);
+    const allVaultFiles = this.app.vault.getFiles();
+    let removedCount = 0;
+
+    for (const file of allVaultFiles) {
+      if (this.isIgnored(file.path, ignoreMatchers)) continue;
+      if (!isPathInSelectedScope(file.path, settings)) {
+        try {
+          await this.app.vault.trash(file, true);
+          delete settings.syncState[file.path];
+          removedCount++;
+        } catch {
+          // ignore
+        }
+      }
+    }
+    await this.saveSettings();
+    return removedCount;
+  }
+
   private async recordSharedSyncHistory(
     vaultRootId: string,
     vaultName: string,
@@ -269,15 +304,31 @@ export class SyncEngine {
     const ignoreMatchers = this.compileIgnoreMatchers(settings.ignorePatterns);
     const vaultName = (settings.vaultFolderName || this.app.vault.getName()).trim();
 
+    if (
+      settings.syncScopeMode === "selected" &&
+      settings.selectedFolders.length === 0 &&
+      !settings.includeRootFilesInSelectedMode
+    ) {
+      throw new Error(
+        "คุณเลือกโหมด 'เลือกซิงก์เฉพาะบางโฟลเดอร์' แต่ยังไม่ได้ติ๊กเลือกโฟลเดอร์ใดเลย กรุณาติ๊กเลือกโฟลเดอร์ในหน้าตั้งค่าก่อนกด Sync ครับ"
+      );
+    }
+
     emit("prepare", 0, 100, "", `กำลังเตรียมโฟลเดอร์ "${vaultName}" บน Google Drive...`);
-    log(`เริ่มต้น Two-Way Sync สำหรับ Vault: "${vaultName}"`);
+    log(
+      `เริ่มต้น Two-Way Sync สำหรับ Vault: "${vaultName}" (${
+        settings.syncScopeMode === "selected"
+          ? `โหมดเลือกเฉพาะโฟลเดอร์: ${settings.selectedFolders.join(", ") || "(เฉพาะไฟล์หน้าแรก)"}`
+          : "โหมดซิงก์ทั้งหมด"
+      })`
+    );
 
     this.drive.clearCache();
     const vaultRootId = await this.drive.ensureVaultRootFolder(settings.remoteRootFolder, vaultName);
     settings.rootFolderIdCache = vaultRootId;
 
     emit("scan-remote", 5, 100, "", "กำลังสแกนรายการไฟล์บน Google Drive...");
-    const remoteMap = await this.drive.listAllRemoteFiles(
+    const rawRemoteMap = await this.drive.listAllRemoteFiles(
       vaultRootId,
       (filesFound, currentFolder) => {
         emit(
@@ -287,38 +338,42 @@ export class SyncEngine {
           currentFolder,
           `กำลังสแกนบน Google Drive... (พบแล้ว ${filesFound} ไฟล์)`
         );
-      }
+      },
+      (folderRelPath) => shouldTraverseRemoteFolder(folderRelPath, settings)
     );
 
-    // Extract shared history file ID if present on remote, and remove from file sync map
-    const sharedHistRemote = remoteMap.get(SHARED_HISTORY_FILENAME);
+    // Extract shared history file ID if present on remote, and filter remoteMap by Selected Scope
+    const sharedHistRemote = rawRemoteMap.get(SHARED_HISTORY_FILENAME);
     if (sharedHistRemote) {
       settings.sharedHistoryFileId = sharedHistRemote.id;
-      remoteMap.delete(SHARED_HISTORY_FILENAME);
+      rawRemoteMap.delete(SHARED_HISTORY_FILENAME);
     }
 
-    log(`พบไฟล์บน Google Drive จำนวน ${remoteMap.size} ไฟล์`);
+    const remoteMap = new Map<string, RemoteFileEntry>();
+    for (const [p, entry] of rawRemoteMap.entries()) {
+      if (!this.isIgnored(p, ignoreMatchers) && isPathInSelectedScope(p, settings)) {
+        remoteMap.set(p, entry);
+      }
+    }
+
+    log(`พบไฟล์บน Google Drive (ในขอบเขตที่เลือก) จำนวน ${remoteMap.size} ไฟล์`);
 
     emit("scan-local", 15, 100, "", "กำลังสแกนไฟล์ในเครื่อง...");
     const allVaultFiles = this.app.vault.getFiles();
     const localMap = new Map<string, TFile>();
     for (const f of allVaultFiles) {
-      if (!this.isIgnored(f.path, ignoreMatchers)) {
+      if (!this.isIgnored(f.path, ignoreMatchers) && isPathInSelectedScope(f.path, settings)) {
         localMap.set(f.path, f);
       }
     }
-    log(`พบไฟล์ในเครื่อง (ที่ไม่ถูก Ignore) จำนวน ${localMap.size} ไฟล์`);
+    log(`พบไฟล์ในเครื่อง (ในขอบเขตที่เลือก) จำนวน ${localMap.size} ไฟล์`);
 
-    // Build union of all known paths
+    // Build union of all known paths inside the active sync scope
     const allPaths = new Set<string>();
     for (const p of localMap.keys()) allPaths.add(p);
-    for (const p of remoteMap.keys()) {
-      if (!this.isIgnored(p, ignoreMatchers)) {
-        allPaths.add(p);
-      }
-    }
+    for (const p of remoteMap.keys()) allPaths.add(p);
     for (const p of Object.keys(settings.syncState)) {
-      if (!this.isIgnored(p, ignoreMatchers)) {
+      if (!this.isIgnored(p, ignoreMatchers) && isPathInSelectedScope(p, settings)) {
         allPaths.add(p);
       }
     }

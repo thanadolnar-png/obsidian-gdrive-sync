@@ -145,9 +145,38 @@ export class GoogleDriveClient {
     return results;
   }
 
+  public async listRemoteFolders(vaultRootId: string, maxDepth = 2): Promise<string[]> {
+    const folders: string[] = [];
+
+    const walkFolders = async (folderId: string, prefix: string, depth: number): Promise<void> => {
+      if (depth > maxDepth) return;
+      const children = await this.listChildren(folderId);
+      const subTasks: Promise<void>[] = [];
+
+      for (const item of children) {
+        if (item.mimeType === FOLDER_MIME) {
+          const relPath = prefix ? `${prefix}/${item.name}` : item.name;
+          folders.push(relPath);
+          if (depth < maxDepth) {
+            subTasks.push(walkFolders(item.id, relPath, depth + 1));
+          }
+        }
+      }
+
+      const BATCH_SIZE = 4;
+      for (let i = 0; i < subTasks.length; i += BATCH_SIZE) {
+        await Promise.all(subTasks.slice(i, i + BATCH_SIZE));
+      }
+    };
+
+    await walkFolders(vaultRootId, "", 1);
+    return folders.sort();
+  }
+
   public async listAllRemoteFiles(
     vaultRootId: string,
-    onScanProgress?: (filesFound: number, currentFolder: string) => void
+    onScanProgress?: (filesFound: number, currentFolder: string) => void,
+    shouldTraverseFolder?: (folderRelPath: string) => boolean
   ): Promise<Map<string, RemoteFileEntry>> {
     this.folderIdByPath.set("", vaultRootId);
     const fileMap = new Map<string, RemoteFileEntry>();
@@ -162,7 +191,9 @@ export class GoogleDriveClient {
         if (item.mimeType === FOLDER_MIME) {
           const folderRelPath = prefix ? `${prefix}/${item.name}` : item.name;
           this.folderIdByPath.set(folderRelPath, item.id);
-          subfolderPromises.push(walk(item.id, folderRelPath));
+          if (!shouldTraverseFolder || shouldTraverseFolder(folderRelPath)) {
+            subfolderPromises.push(walk(item.id, folderRelPath));
+          }
         } else if (item.md5Checksum) {
           const fileRelPath = prefix ? `${prefix}/${item.name}` : item.name;
           fileMap.set(fileRelPath, {

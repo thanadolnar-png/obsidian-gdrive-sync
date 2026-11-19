@@ -1,5 +1,6 @@
 export type ConflictStrategy = "keep-both" | "prefer-newer" | "prefer-local" | "prefer-remote";
 export type AuthMode = "personal-script" | "oauth";
+export type SyncScopeMode = "all" | "selected";
 
 export const SHARED_HISTORY_FILENAME = ".gdrive-sync-history.json";
 
@@ -57,6 +58,10 @@ export interface GDriveSyncSettings {
   vaultFolderName: string;
   rootFolderIdCache: string;
 
+  syncScopeMode: SyncScopeMode;
+  selectedFolders: string[];
+  includeRootFilesInSelectedMode: boolean;
+
   autoSyncIntervalMinutes: number;
   syncOnStartup: boolean;
   notifyOnAutoSync: boolean;
@@ -88,6 +93,10 @@ export const DEFAULT_SETTINGS: GDriveSyncSettings = {
   vaultFolderName: "",
   rootFolderIdCache: "",
 
+  syncScopeMode: "all",
+  selectedFolders: [],
+  includeRootFilesInSelectedMode: true,
+
   autoSyncIntervalMinutes: 0,
   syncOnStartup: false,
   notifyOnAutoSync: true,
@@ -109,6 +118,46 @@ export const DEFAULT_SETTINGS: GDriveSyncSettings = {
   sharedMetadata: null,
   syncState: {},
 };
+
+export function isPathInSelectedScope(relativePath: string, settings: GDriveSyncSettings): boolean {
+  if (settings.syncScopeMode !== "selected") {
+    return true;
+  }
+  const clean = relativePath.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (!clean) return false;
+
+  // Root-level file (not inside any subfolder)
+  if (!clean.includes("/")) {
+    return Boolean(settings.includeRootFilesInSelectedMode);
+  }
+
+  for (const rawFolder of settings.selectedFolders) {
+    const folder = rawFolder.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!folder) continue;
+    if (clean === folder || clean.startsWith(folder + "/")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function shouldTraverseRemoteFolder(folderRelPath: string, settings: GDriveSyncSettings): boolean {
+  if (settings.syncScopeMode !== "selected") {
+    return true;
+  }
+  const clean = folderRelPath.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (!clean) return true;
+
+  for (const rawFolder of settings.selectedFolders) {
+    const sel = rawFolder.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!sel) continue;
+    // Exact match, child of selected folder, or parent leading down to selected folder
+    if (clean === sel || clean.startsWith(sel + "/") || sel.startsWith(clean + "/")) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function isAuthConnected(settings: GDriveSyncSettings): boolean {
   if (settings.authMode === "personal-script") {

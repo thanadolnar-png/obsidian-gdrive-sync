@@ -1,4 +1,4 @@
-import { App, Modal, Notice, Platform, PluginSettingTab, Setting } from "obsidian";
+import { App, Modal, Notice, Platform, PluginSettingTab, Setting, TFolder } from "obsidian";
 import {
   ensurePersonalPasskey,
   exchangeCodeForTokens,
@@ -18,6 +18,7 @@ import {
   hasAuthCredentials,
   isAuthConnected,
   SyncProgressState,
+  SyncScopeMode,
 } from "./types";
 
 export class PersonalScriptGuideModal extends Modal {
@@ -191,6 +192,7 @@ export class GDriveSyncSettingTab extends PluginSettingTab {
   plugin: GDriveSyncPlugin;
   private unsubscribeProgress: (() => void) | null = null;
   private lastCloudPullAt = 0;
+  private cachedRemoteFolders: string[] = [];
 
   constructor(app: App, plugin: GDriveSyncPlugin) {
     super(app, plugin);
@@ -577,6 +579,168 @@ export class GDriveSyncSettingTab extends PluginSettingTab {
             await this.plugin.saveSettings();
           })
       );
+
+    // Selective Sync (Full Vault vs Selected Folders)
+    new Setting(containerEl)
+      .setName("ขอบเขตการซิงก์ของอุปกรณ์นี้ (Sync Scope — เลือกซิงก์ทั้งหมดหรือเฉพาะโฟลเดอร์)")
+      .setDesc(
+        "บนมือถือ/iPad ที่พื้นที่จำกัด แนะนำให้เลือก 'เลือกซิงก์เฉพาะบางโฟลเดอร์' (โฟลเดอร์อื่นที่ไม่ได้เลือกจะยังอยู่บน Google Drive ครบ 100% ไม่ถูกลบ)"
+      )
+      .addDropdown((drop) =>
+        drop
+          .addOption("all", "ซิงก์ทั้ง Vault ทั้งหมด (Full Vault Sync)")
+          .addOption("selected", "เลือกซิงก์เฉพาะบางโฟลเดอร์ (Selective Sync — ประหยัดพื้นที่มือถือ/iPad)")
+          .setValue(this.plugin.settings.syncScopeMode || "all")
+          .onChange(async (value) => {
+            this.plugin.settings.syncScopeMode = value as SyncScopeMode;
+            await this.plugin.saveSettings();
+            this.display();
+          })
+      );
+
+    if (this.plugin.settings.syncScopeMode === "selected") {
+      const selectiveHelp = containerEl.createDiv({ cls: "gdrive-help-card" });
+      selectiveHelp.innerHTML =
+        `📂 <b>โหมดเลือกซิงก์เฉพาะบางโฟลเดอร์ (Selective Sync):</b><br>` +
+        `• อุปกรณ์นี้จะดาวน์โหลดและอัปโหลด <b>เฉพาะโฟลเดอร์ที่คุณติ๊กเลือกด้านล่างเท่านั้น</b> เพื่อประหยัดพื้นที่ความจำเครื่อง<br>` +
+        `• โฟลเดอร์อื่นๆ ที่ไม่ได้ติ๊กเลือกจะ <b>ไม่ถูกลบบน Google Drive เด็ดขาด</b><br>` +
+        `• หากเพิ่งลงแอปบนมือถือ/iPad เครื่องใหม่ที่ยังไม่มีโฟลเดอร์ในเครื่อง ให้กดปุ่ม <b>"☁️ ดึงรายชื่อโฟลเดอร์จาก Google Drive"</b> ด้านล่างเพื่อติ๊กเลือกโฟลเดอร์ที่ต้องการดึงลงมาได้เลยครับ`;
+
+      new Setting(containerEl)
+        .setName("ซิงก์ไฟล์หน้าแรกสุดที่อยู่นอกโฟลเดอร์ด้วย (Include Root Files)")
+        .setDesc("ซิงก์ไฟล์ .md ที่วางอยู่หน้าแรกสุดของ Vault (ไม่ได้อยู่ในโฟลเดอร์ย่อย)")
+        .addToggle((toggle) =>
+          toggle.setValue(this.plugin.settings.includeRootFilesInSelectedMode).onChange(async (val) => {
+            this.plugin.settings.includeRootFilesInSelectedMode = val;
+            await this.plugin.saveSettings();
+          })
+        );
+
+      new Setting(containerEl)
+        .setName(`จัดการรายชื่อโฟลเดอร์ที่เลือกซิงก์ (เลือกแล้ว ${this.plugin.settings.selectedFolders.length} โฟลเดอร์)`)
+        .setDesc("สามารถดึงรายชื่อโฟลเดอร์จาก Google Drive หรือจัดการพื้นที่ความจำเครื่องได้จากปุ่มด้านขวา")
+        .addButton((btn) =>
+          btn
+            .setButtonText("☁️ ดึงรายชื่อโฟลเดอร์จาก Google Drive")
+            .setCta()
+            .onClick(async () => {
+              if (!canSync) {
+                new Notice("กรุณาเชื่อมต่อ Google Drive ก่อนดึงรายชื่อโฟลเดอร์ครับ");
+                return;
+              }
+              btn.setDisabled(true);
+              btn.setButtonText("กำลังดึงโฟลเดอร์...");
+              try {
+                const remoteFolders = await this.plugin.syncEngine.fetchAvailableRemoteFolders();
+                this.cachedRemoteFolders = remoteFolders;
+                new Notice(`ดึงรายชื่อโฟลเดอร์จาก Google Drive สำเร็จ (${remoteFolders.length} โฟลเดอร์)`);
+                this.display();
+              } catch (err: any) {
+                new Notice(`ดึงรายชื่อโฟลเดอร์ไม่สำเร็จ: ${err?.message || err}`);
+                btn.setDisabled(false);
+                btn.setButtonText("☁️ ดึงรายชื่อโฟลเดอร์จาก Google Drive");
+              }
+            })
+        )
+        .addButton((btn) =>
+          btn.setButtonText("🔲 ล้างที่เลือกทั้งหมด").onClick(async () => {
+            this.plugin.settings.selectedFolders = [];
+            await this.plugin.saveSettings();
+            this.display();
+          })
+        )
+        .addButton((btn) =>
+          btn
+            .setButtonText("🧹 ลบไฟล์ในเครื่องของโฟลเดอร์ที่ไม่ได้เลือก (คืนพื้นที่มือถือ)")
+            .setWarning()
+            .onClick(async () => {
+              const removed = await this.plugin.syncEngine.cleanUnselectedLocalFiles();
+              new Notice(
+                `คืนพื้นที่เรียบร้อย! ย้ายไฟล์นอกโฟลเดอร์ที่เลือกจำนวน ${removed} ไฟล์ลงถังขยะในเครื่องแล้ว (ไฟล์บน Google Drive ยังอยู่ครบ 100%)`,
+                7000
+              );
+            })
+        );
+
+      // Gather all local folders (depth 1 & 2) + cached remote folders + already selected folders
+      const folderSet = new Set<string>();
+      for (const f of this.app.vault.getAllLoadedFiles()) {
+        if (f instanceof TFolder && f.path && f.path !== "/") {
+          const clean = f.path.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+          if (clean.startsWith(".")) continue;
+          const depth = clean.split("/").length;
+          if (depth <= 2) {
+            folderSet.add(clean);
+          }
+        }
+      }
+      for (const rf of this.cachedRemoteFolders) {
+        if (rf && !rf.startsWith(".")) folderSet.add(rf);
+      }
+      for (const sf of this.plugin.settings.selectedFolders) {
+        if (sf) folderSet.add(sf);
+      }
+
+      const allFolders = Array.from(folderSet).sort((a, b) => a.localeCompare(b));
+
+      const checklistEl = containerEl.createDiv({ cls: "gdrive-folder-checklist" });
+      if (allFolders.length === 0) {
+        checklistEl.createDiv({
+          text: "ยังไม่มีโฟลเดอร์ในเครื่อง กดปุ่ม '☁️ ดึงรายชื่อโฟลเดอร์จาก Google Drive' ด้านบนเพื่อแสดงโฟลเดอร์ทั้งหมดบน Drive ครับ",
+          attr: { style: "color: var(--text-muted); padding: 8px;" },
+        });
+      } else {
+        for (const folderPath of allFolders) {
+          const isSubfolder = folderPath.includes("/");
+          const row = checklistEl.createEl("label", {
+            cls: `gdrive-folder-row ${isSubfolder ? "is-subfolder" : ""}`,
+          });
+
+          const checkbox = row.createEl("input", { type: "checkbox" });
+          checkbox.checked = this.plugin.settings.selectedFolders.includes(folderPath);
+
+          row.createSpan({
+            text: isSubfolder ? `↳ 📂 ${folderPath}` : `📁 ${folderPath}`,
+          });
+
+          checkbox.addEventListener("change", async () => {
+            const set = new Set(this.plugin.settings.selectedFolders);
+            if (checkbox.checked) {
+              set.add(folderPath);
+            } else {
+              set.delete(folderPath);
+            }
+            this.plugin.settings.selectedFolders = Array.from(set).sort();
+            await this.plugin.saveSettings();
+          });
+        }
+      }
+
+      // Manual folder addition input
+      new Setting(containerEl)
+        .setName("พิมพ์เพิ่มชื่อโฟลเดอร์ด้วยตัวเอง (Optional)")
+        .setDesc("เช่น Year5 หรือ Pharmacy Book/IDT แล้วกดปุ่ม '+ เพิ่มโฟลเดอร์'")
+        .addText((text) => {
+          text.setPlaceholder("เช่น Year5");
+          text.inputEl.id = "gdrive-manual-folder-input";
+        })
+        .addButton((btn) =>
+          btn.setButtonText("+ เพิ่มโฟลเดอร์").onClick(async () => {
+            const inputEl = containerEl.querySelector("#gdrive-manual-folder-input") as HTMLInputElement | null;
+            const raw = inputEl?.value?.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+            if (!raw) {
+              new Notice("กรุณาพิมพ์ชื่อโฟลเดอร์ก่อนกดเพิ่มครับ");
+              return;
+            }
+            if (!this.plugin.settings.selectedFolders.includes(raw)) {
+              this.plugin.settings.selectedFolders.push(raw);
+              this.plugin.settings.selectedFolders.sort();
+              await this.plugin.saveSettings();
+            }
+            this.display();
+          })
+        );
+    }
 
     // Section 3: Two-Way Sync Rules & Automation
     containerEl.createEl("h3", { text: "3. รูปแบบการซิงก์ 2 ทาง & การแจ้งเตือน (Sync & Notifications)" });
