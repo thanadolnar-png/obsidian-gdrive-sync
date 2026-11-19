@@ -1,0 +1,26 @@
+{
+  "name": "obsidian-gdrive-sync",
+  "version": "1.0.0",
+  "description": "Two-way Google Drive sync plugin for Obsidian (Desktop & Mobile)",
+  "main": "main.js",
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "node esbuild.config.mjs production",
+    "deploy-all": "node esbuild.config.mjs production && node deploy-all.mjs"
+  },
+  "keywords": [
+    "obsidian",
+    "google-drive",
+    "sync"
+  ],
+  "author": "Thanadol (Maxnm)",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "builtin-modules": "^3.3.0",
+    "esbuild": "^0.21.5",
+    "obsidian": "^1.5.7",
+    "tslib": "^2.6.2",
+    "typescript": "^5.4.5"
+  }
+}
