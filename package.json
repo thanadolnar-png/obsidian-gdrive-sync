@@ -1,6 +1,6 @@
 {
   "name": "obsidian-gdrive-sync",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Two-way Google Drive sync plugin for Obsidian (Desktop & Mobile)",
   "main": "main.js",
   "scripts": {

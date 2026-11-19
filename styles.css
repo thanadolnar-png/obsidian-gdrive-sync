@@ -1,12 +1,48 @@
+.gdrive-settings-root {
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.gdrive-settings-root * {
+  box-sizing: border-box;
+}
+
+.gdrive-settings-root h2 {
+  margin-top: 0;
+  margin-bottom: 14px;
+}
+
+.gdrive-settings-root h3 {
+  margin-top: 22px;
+  margin-bottom: 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+/* Status Banner */
 .gdrive-status-banner {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 16px;
-  border-radius: 8px;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 10px;
   margin-bottom: 16px;
   border: 1px solid var(--background-modifier-border);
   background-color: var(--background-secondary);
+}
+
+.gdrive-status-info {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.gdrive-status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
 }
 
 .gdrive-status-badge {
@@ -17,6 +53,8 @@
   font-size: 0.9em;
   padding: 4px 10px;
   border-radius: 999px;
+  max-width: 100%;
+  word-break: break-word;
 }
 
 .gdrive-status-badge.is-connected {
@@ -29,45 +67,70 @@
   color: #ef4444;
 }
 
-.gdrive-log-box {
-  max-height: 280px;
-  overflow-y: auto;
-  font-family: var(--font-monospace);
-  font-size: 0.82em;
-  background-color: var(--background-primary-alt);
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 6px;
-  padding: 10px;
-  white-space: pre-wrap;
-  word-break: break-word;
-  user-select: text;
+/* Stacked Setting Rows (Prevents text squeezing on iPad / Mobile / Narrow panes) */
+.gdrive-settings-root .gdrive-stacked-setting {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
 }
 
-.gdrive-code-input {
+.gdrive-settings-root .gdrive-stacked-setting .setting-item-info {
+  margin-right: 0;
   width: 100%;
-  font-family: var(--font-monospace);
-  padding: 8px;
-  margin-top: 8px;
-  margin-bottom: 12px;
 }
 
+.gdrive-settings-root .gdrive-stacked-setting .setting-item-control {
+  width: 100%;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gdrive-settings-root .setting-item-control select,
+.gdrive-settings-root .setting-item-control input[type="text"],
+.gdrive-settings-root .setting-item-control input[type="password"],
+.gdrive-settings-root .setting-item-control textarea {
+  max-width: 100%;
+}
+
+.gdrive-settings-root .gdrive-stacked-setting .setting-item-control select,
+.gdrive-settings-root .gdrive-stacked-setting .setting-item-control textarea {
+  width: 100%;
+}
+
+.gdrive-settings-root .gdrive-stacked-setting .setting-item-control input[type="text"] {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.gdrive-settings-root .setting-item-control button {
+  white-space: normal;
+  height: auto;
+  min-height: 32px;
+  padding: 6px 12px;
+  line-height: 1.3;
+  text-align: center;
+}
+
+/* Help Cards */
 .gdrive-help-card {
   padding: 12px 14px;
   border-radius: 8px;
   background-color: var(--background-secondary-alt);
   border-left: 4px solid var(--interactive-accent);
-  margin-bottom: 16px;
+  margin: 10px 0 14px 0;
   font-size: 0.9em;
-  line-height: 1.5;
+  line-height: 1.55;
+  word-break: break-word;
 }
 
 /* Live Progress Bar Styles (Floating Notice & Settings Panel) */
-.gdrive-progress-box {
-  padding: 10px 12px;
-  border-radius: 8px;
+.gdrive-progress-card {
+  padding: 14px 16px;
+  border-radius: 10px;
+  margin-bottom: 16px;
   border: 1px solid var(--interactive-accent);
-  background-color: var(--background-secondary);
-  margin-bottom: 14px;
+  background-color: var(--background-secondary-alt);
 }
 
 .gdrive-progress-header {
@@ -77,6 +140,7 @@
   font-weight: 600;
   font-size: 0.92em;
   margin-bottom: 6px;
+  gap: 8px;
 }
 
 .gdrive-progress-track {
@@ -102,7 +166,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 320px;
+  max-width: 100%;
   margin-top: 4px;
 }
 
@@ -111,18 +175,10 @@
   justify-content: space-between;
   align-items: center;
   gap: 10px;
-  font-size: 0.8em;
-  margin-top: 6px;
+  font-size: 0.82em;
+  margin-top: 8px;
   color: var(--text-normal);
   flex-wrap: wrap;
-}
-
-.gdrive-progress-card {
-  padding: 14px 16px;
-  border-radius: 8px;
-  margin-bottom: 16px;
-  border: 1px solid var(--interactive-accent);
-  background-color: var(--background-secondary-alt);
 }
 
 .gdrive-notice-box {
@@ -130,6 +186,48 @@
   max-width: 340px;
 }
 
+/* Folder Checklist (Selective Sync) */
+.gdrive-folder-checklist {
+  max-height: 280px;
+  overflow-y: auto;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background-color: var(--background-secondary);
+  margin: 8px 0 14px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gdrive-folder-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 0.92em;
+  line-height: 1.35;
+}
+
+.gdrive-folder-row input[type="checkbox"] {
+  flex: 0 0 auto;
+  margin: 0;
+}
+
+.gdrive-folder-row:hover {
+  background-color: var(--background-modifier-hover);
+}
+
+.gdrive-folder-row.is-subfolder {
+  padding-left: 28px;
+  font-size: 0.88em;
+  color: var(--text-muted);
+}
+
+/* Shared Cloud History */
 .gdrive-history-list {
   display: flex;
   flex-direction: column;
@@ -160,6 +258,7 @@
 .gdrive-history-item-stats {
   color: var(--text-muted);
   font-size: 0.92em;
+  line-height: 1.4;
 }
 
 .gdrive-history-files {
@@ -169,36 +268,24 @@
   color: var(--text-muted);
 }
 
-.gdrive-folder-checklist {
+.gdrive-log-box {
   max-height: 280px;
   overflow-y: auto;
+  font-family: var(--font-monospace);
+  font-size: 0.82em;
+  background-color: var(--background-primary-alt);
   border: 1px solid var(--background-modifier-border);
-  border-radius: 8px;
-  padding: 10px 12px;
-  background-color: var(--background-secondary);
-  margin-bottom: 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.gdrive-folder-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 8px;
   border-radius: 6px;
-  cursor: pointer;
-  user-select: none;
-  font-size: 0.92em;
+  padding: 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
 }
 
-.gdrive-folder-row:hover {
-  background-color: var(--background-modifier-hover);
-}
-
-.gdrive-folder-row.is-subfolder {
-  padding-left: 26px;
-  font-size: 0.88em;
-  color: var(--text-muted);
+.gdrive-code-input {
+  width: 100%;
+  font-family: var(--font-monospace);
+  padding: 8px;
+  margin-top: 8px;
+  margin-bottom: 12px;
 }

@@ -214,6 +214,7 @@ export class GDriveSyncSettingTab extends PluginSettingTab {
 
     const { containerEl } = this;
     containerEl.empty();
+    containerEl.addClass("gdrive-settings-root");
 
     const passkey = ensurePersonalPasskey(this.plugin.settings);
 
@@ -224,7 +225,7 @@ export class GDriveSyncSettingTab extends PluginSettingTab {
     const canSync = hasAuthCredentials(this.plugin.settings);
     const statusBanner = containerEl.createDiv({ cls: "gdrive-status-banner" });
 
-    const leftStatus = statusBanner.createDiv();
+    const leftStatus = statusBanner.createDiv({ cls: "gdrive-status-info" });
     leftStatus.createSpan({
       cls: `gdrive-status-badge ${isConnected ? "is-connected" : "is-disconnected"}`,
       text: isConnected
@@ -260,9 +261,7 @@ export class GDriveSyncSettingTab extends PluginSettingTab {
     localTimeDiv.style.color = "var(--text-muted)";
     localTimeDiv.style.marginTop = "4px";
 
-    const actionBtnGroup = statusBanner.createDiv({
-      attr: { style: "display: flex; flex-direction: column; gap: 6px; align-items: flex-end;" },
-    });
+    const actionBtnGroup = statusBanner.createDiv({ cls: "gdrive-status-actions" });
 
     const syncNowBtn = actionBtnGroup.createEl("button", {
       text: this.plugin.isSyncing ? "กำลังซิงก์อยู่..." : "Sync ตอนนี้เลย",
@@ -359,12 +358,13 @@ export class GDriveSyncSettingTab extends PluginSettingTab {
     containerEl.createEl("h3", { text: "1. เชื่อมต่อกับ Google Drive ส่วนตัวของคุณ" });
 
     new Setting(containerEl)
+      .setClass("gdrive-stacked-setting")
       .setName("รูปแบบการเชื่อมต่อ")
       .setDesc("แนะนำ 'Google Drive ส่วนตัว (Apps Script)' เพราะทำใน Drive ตัวเองได้เลย ไม่ต้องใช้ Google Cloud Console")
       .addDropdown((drop) =>
         drop
-          .addOption("personal-script", "Google Drive ส่วนตัว (ผ่าน Apps Script — ไม่ต้องใช้ Google Cloud แนะนำ!)")
-          .addOption("oauth", "OAuth 2.0 ขั้นสูง (สำหรับผู้ที่มี Client ID / Secret เอง)")
+          .addOption("personal-script", "Google Drive ส่วนตัว (Apps Script — แนะนำ)")
+          .addOption("oauth", "OAuth 2.0 ขั้นสูง (Client ID / Secret)")
           .setValue(this.plugin.settings.authMode)
           .onChange(async (value) => {
             this.plugin.settings.authMode = value as AuthMode;
@@ -384,6 +384,7 @@ export class GDriveSyncSettingTab extends PluginSettingTab {
         `3️⃣ คัดลอกลิงก์ <b>Web app URL</b> ที่ได้มาวางในช่องด้านล่าง แล้วกด <b>"ทดสอบและเชื่อมต่อ"</b>`;
 
       new Setting(containerEl)
+        .setClass("gdrive-stacked-setting")
         .setName("ขั้นที่ 1 & 2: นำโค้ดไปวางใน Google Apps Script ส่วนตัว")
         .setDesc("โค้ดนี้ฝังรหัสปลอดภัยเฉพาะเครื่องของคุณไว้แล้ว (ทำงานใน Google Drive ของคุณโดยตรง 100%)")
         .addButton((btn) =>
@@ -408,10 +409,10 @@ export class GDriveSyncSettingTab extends PluginSettingTab {
         );
 
       new Setting(containerEl)
+        .setClass("gdrive-stacked-setting")
         .setName("ขั้นที่ 3: วางลิงก์ Web App URL จาก Google Apps Script")
         .setDesc("ลิงก์ที่ขึ้นต้นด้วย https://script.google.com/macros/s/... และลงท้ายด้วย /exec")
         .addText((text) => {
-          text.inputEl.style.width = "320px";
           text
             .setPlaceholder("https://script.google.com/macros/s/.../exec")
             .setValue(this.plugin.settings.appsScriptUrl)
@@ -508,6 +509,7 @@ export class GDriveSyncSettingTab extends PluginSettingTab {
 
     // Multi-Vault & Mobile Auth Sharing
     new Setting(containerEl)
+      .setClass("gdrive-stacked-setting")
       .setName("แชร์การเชื่อมต่อให้ครบทุก Vault / มือถือ")
       .setDesc("ตั้งค่าเสร็จแค่ Vault เดียว แล้วกดปุ่มนี้เพื่อส่งต่อการเชื่อมต่อไปยังทั้ง 7 Vault ในคอม หรือคัดลอกไปใส่มือถือได้ทันที")
       .addButton((btn) =>
@@ -582,14 +584,15 @@ export class GDriveSyncSettingTab extends PluginSettingTab {
 
     // Selective Sync (Full Vault vs Selected Folders)
     new Setting(containerEl)
-      .setName("ขอบเขตการซิงก์ของอุปกรณ์นี้ (Sync Scope — เลือกซิงก์ทั้งหมดหรือเฉพาะโฟลเดอร์)")
+      .setClass("gdrive-stacked-setting")
+      .setName("ขอบเขตการซิงก์ของอุปกรณ์นี้ (Sync Scope)")
       .setDesc(
         "บนมือถือ/iPad ที่พื้นที่จำกัด แนะนำให้เลือก 'เลือกซิงก์เฉพาะบางโฟลเดอร์' (โฟลเดอร์อื่นที่ไม่ได้เลือกจะยังอยู่บน Google Drive ครบ 100% ไม่ถูกลบ)"
       )
       .addDropdown((drop) =>
         drop
           .addOption("all", "ซิงก์ทั้ง Vault ทั้งหมด (Full Vault Sync)")
-          .addOption("selected", "เลือกซิงก์เฉพาะบางโฟลเดอร์ (Selective Sync — ประหยัดพื้นที่มือถือ/iPad)")
+          .addOption("selected", "เลือกซิงก์เฉพาะบางโฟลเดอร์ (Selective Sync)")
           .setValue(this.plugin.settings.syncScopeMode || "all")
           .onChange(async (value) => {
             this.plugin.settings.syncScopeMode = value as SyncScopeMode;
@@ -617,8 +620,9 @@ export class GDriveSyncSettingTab extends PluginSettingTab {
         );
 
       new Setting(containerEl)
+        .setClass("gdrive-stacked-setting")
         .setName(`จัดการรายชื่อโฟลเดอร์ที่เลือกซิงก์ (เลือกแล้ว ${this.plugin.settings.selectedFolders.length} โฟลเดอร์)`)
-        .setDesc("สามารถดึงรายชื่อโฟลเดอร์จาก Google Drive หรือจัดการพื้นที่ความจำเครื่องได้จากปุ่มด้านขวา")
+        .setDesc("ดึงรายชื่อโฟลเดอร์จาก Google Drive หรือจัดการพื้นที่ความจำเครื่องได้จากปุ่มด้านล่าง")
         .addButton((btn) =>
           btn
             .setButtonText("☁️ ดึงรายชื่อโฟลเดอร์จาก Google Drive")
@@ -718,6 +722,7 @@ export class GDriveSyncSettingTab extends PluginSettingTab {
 
       // Manual folder addition input
       new Setting(containerEl)
+        .setClass("gdrive-stacked-setting")
         .setName("พิมพ์เพิ่มชื่อโฟลเดอร์ด้วยตัวเอง (Optional)")
         .setDesc("เช่น Year5 หรือ Pharmacy Book/IDT แล้วกดปุ่ม '+ เพิ่มโฟลเดอร์'")
         .addText((text) => {
@@ -746,11 +751,12 @@ export class GDriveSyncSettingTab extends PluginSettingTab {
     containerEl.createEl("h3", { text: "3. รูปแบบการซิงก์ 2 ทาง & การแจ้งเตือน (Sync & Notifications)" });
 
     new Setting(containerEl)
+      .setClass("gdrive-stacked-setting")
       .setName("เมื่อไฟล์ถูกแก้ชนกันทั้ง 2 ฝั่ง (Conflict Resolution)")
       .setDesc("กำหนดวิธีจัดการเมื่อไฟล์เดียวกันถูกแก้ไขทั้งในเครื่องและบน Google Drive พร้อมกัน")
       .addDropdown((drop) =>
         drop
-          .addOption("keep-both", "เก็บไว้ทั้งคู่ — สร้างไฟล์ .conflict แยกไว้ (ปลอดภัยที่สุด แนะนำ)")
+          .addOption("keep-both", "เก็บไว้ทั้งคู่ — สร้างไฟล์ .conflict แยกไว้ (แนะนำ)")
           .addOption("prefer-newer", "ยึดไฟล์ที่มีเวลาแก้ไขล่าสุด (Newer Wins)")
           .addOption("prefer-local", "ยึดไฟล์ในเครื่องเป็นหลักเสมอ (Local Wins)")
           .addOption("prefer-remote", "ยึดไฟล์บน Google Drive เป็นหลักเสมอ (Remote Wins)")
@@ -821,11 +827,11 @@ export class GDriveSyncSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setClass("gdrive-stacked-setting")
       .setName("รายการไฟล์/โฟลเดอร์ที่ยกเว้นไม่ซิงก์ (Ignore Patterns)")
       .setDesc("ใส่ 1 รูปแบบต่อบรรทัด รองรับ Glob เช่น .git/**, .trash/**, node_modules/**")
       .addTextArea((area) => {
         area.inputEl.rows = 6;
-        area.inputEl.style.width = "100%";
         area.inputEl.style.fontFamily = "var(--font-monospace)";
         area
           .setValue(this.plugin.settings.ignorePatterns.join("\n"))
