@@ -10,9 +10,11 @@ import {
   startDesktopLoopbackAuth,
 } from "./auth";
 import GDriveSyncPlugin from "./main";
+import { detectDefaultDeviceName } from "./syncEngine";
 import {
   AuthMode,
   ConflictStrategy,
+  formatFullDateTimeThai,
   hasAuthCredentials,
   isAuthConnected,
   SyncProgressState,
@@ -188,6 +190,7 @@ export class ImportAuthBundleModal extends Modal {
 export class GDriveSyncSettingTab extends PluginSettingTab {
   plugin: GDriveSyncPlugin;
   private unsubscribeProgress: (() => void) | null = null;
+  private lastCloudPullAt = 0;
 
   constructor(app: App, plugin: GDriveSyncPlugin) {
     super(app, plugin);
@@ -227,16 +230,38 @@ export class GDriveSyncSettingTab extends PluginSettingTab {
         : "● ยังไม่ได้เชื่อมต่อ Google Drive ส่วนตัว",
     });
 
-    if (this.plugin.settings.lastSyncTime > 0) {
-      const lastSyncDiv = leftStatus.createDiv({
-        text: `ซิงก์ล่าสุด: ${new Date(this.plugin.settings.lastSyncTime).toLocaleString()}`,
-      });
-      lastSyncDiv.style.fontSize = "0.82em";
-      lastSyncDiv.style.color = "var(--text-muted)";
-      lastSyncDiv.style.marginTop = "4px";
+    const shared = this.plugin.settings.sharedMetadata;
+    const cloudTimeDiv = leftStatus.createDiv();
+    cloudTimeDiv.style.fontSize = "0.85em";
+    cloudTimeDiv.style.marginTop = "6px";
+    cloudTimeDiv.style.color = "var(--text-normal)";
+
+    if (shared && shared.lastSyncTime > 0) {
+      const icon = shared.lastSyncPlatform === "mobile" ? "📱" : "💻";
+      cloudTimeDiv.innerHTML =
+        `🌐 <b>ซิงก์ล่าสุดร่วมกันทุกอุปกรณ์ (Cloud):</b> ${formatFullDateTimeThai(shared.lastSyncTime)}<br>` +
+        `&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;โดยอุปกรณ์: <b>${icon} ${shared.lastSyncDevice}</b> ` +
+        `(⬆️ ${shared.lastUploaded} | ⬇️ ${shared.lastDownloaded} | ⏭️ ${shared.lastSkipped})`;
+    } else {
+      cloudTimeDiv.innerHTML = `🌐 <b>ซิงก์ล่าสุดร่วมกันทุกอุปกรณ์ (Cloud):</b> ยังไม่มีประวัติบน Cloud`;
     }
 
-    const actionBtnGroup = statusBanner.createDiv({ attr: { style: "display: flex; gap: 8px;" } });
+    const localTimeDiv = leftStatus.createDiv({
+      text:
+        this.plugin.settings.lastSyncTime > 0
+          ? `📍 ซิงก์ล่าสุดบนเครื่องนี้ (${this.plugin.settings.deviceName || detectDefaultDeviceName()}): ${formatFullDateTimeThai(
+              this.plugin.settings.lastSyncTime
+            )}`
+          : `📍 ซิงก์ล่าสุดบนเครื่องนี้: ยังไม่เคยซิงก์จากเครื่องนี้`,
+    });
+    localTimeDiv.style.fontSize = "0.82em";
+    localTimeDiv.style.color = "var(--text-muted)";
+    localTimeDiv.style.marginTop = "4px";
+
+    const actionBtnGroup = statusBanner.createDiv({
+      attr: { style: "display: flex; flex-direction: column; gap: 6px; align-items: flex-end;" },
+    });
+
     const syncNowBtn = actionBtnGroup.createEl("button", {
       text: this.plugin.isSyncing ? "กำลังซิงก์อยู่..." : "Sync ตอนนี้เลย",
       cls: "mod-cta",
@@ -248,6 +273,28 @@ export class GDriveSyncSettingTab extends PluginSettingTab {
       await this.plugin.triggerSync(true);
       this.display();
     });
+
+    const refreshHistoryBtn = actionBtnGroup.createEl("button", {
+      text: "🔄 เช็คประวัติล่าสุดจาก Cloud",
+    });
+    refreshHistoryBtn.disabled = !canSync || this.plugin.isSyncing;
+    refreshHistoryBtn.addEventListener("click", async () => {
+      refreshHistoryBtn.disabled = true;
+      refreshHistoryBtn.textContent = "กำลังดึงข้อมูล...";
+      await this.plugin.refreshSharedHistoryFromCloud(false);
+      this.lastCloudPullAt = Date.now();
+      this.display();
+    });
+
+    // Auto-pull latest shared history from Cloud when opening Settings (throttled to once every 15s)
+    if (canSync && !this.plugin.isSyncing && Date.now() - this.lastCloudPullAt > 15_000) {
+      this.lastCloudPullAt = Date.now();
+      this.plugin.refreshSharedHistoryFromCloud(true).then(() => {
+        if (containerEl.isConnected) {
+          this.display();
+        }
+      });
+    }
 
     // Live Progress Card inside Settings Tab
     const progressCard = containerEl.createDiv({ cls: "gdrive-progress-card" });
@@ -486,8 +533,21 @@ export class GDriveSyncSettingTab extends PluginSettingTab {
         })
       );
 
-    // Section 2: Folder & Sync Behavior
-    containerEl.createEl("h3", { text: "2. โฟลเดอร์ปลายทางบน Google Drive ส่วนตัว" });
+    // Section 2: Device & Folder Configuration
+    containerEl.createEl("h3", { text: "2. ชื่ออุปกรณ์ & โฟลเดอร์ปลายทางบน Google Drive ส่วนตัว" });
+
+    new Setting(containerEl)
+      .setName("ชื่ออุปกรณ์นี้ (Device Name)")
+      .setDesc("ชื่อที่จะแสดงในประวัติการซิงก์ร่วมกันทุกแพลตฟอร์ม เช่น 'PC บ้าน', 'Notebook', 'iPad', 'iPhone'")
+      .addText((text) =>
+        text
+          .setPlaceholder(detectDefaultDeviceName())
+          .setValue(this.plugin.settings.deviceName)
+          .onChange(async (value) => {
+            this.plugin.settings.deviceName = value.trim() || detectDefaultDeviceName();
+            await this.plugin.saveSettings();
+          })
+      );
 
     const currentVaultName = this.app.vault.getName();
     const effectiveVaultFolder = this.plugin.settings.vaultFolderName || currentVaultName;
@@ -630,8 +690,59 @@ export class GDriveSyncSettingTab extends PluginSettingTab {
           })
       );
 
+    // Section 4: Cross-Platform Shared Cloud Sync History (Desktop + Mobile)
+    containerEl.createEl("h3", {
+      text: "4. ประวัติการซิงก์ร่วมกันทุกแพลตฟอร์ม (Shared Cloud History — Desktop & Mobile)",
+    });
+
+    const historyEntries = shared?.history || [];
+    if (historyEntries.length === 0) {
+      const emptyCard = containerEl.createDiv({ cls: "gdrive-help-card" });
+      emptyCard.textContent =
+        "ยังไม่มีประวัติการซิงก์ร่วมกันบน Cloud สำหรับ Vault นี้ เมื่อซิงก์เสร็จ 1 ครั้ง ประวัติจากทั้งคอมและมือถือจะซิงก์มาแสดงร่วมกันที่นี่อัตโนมัติครับ";
+    } else {
+      const histList = containerEl.createDiv({ cls: "gdrive-history-list" });
+      for (const item of historyEntries) {
+        const card = histList.createDiv({ cls: "gdrive-history-item" });
+        const top = card.createDiv({ cls: "gdrive-history-item-top" });
+
+        const platformIcon = item.platform === "mobile" ? "📱" : "💻";
+        const statusIcon =
+          item.status === "aborted" ? "⏹️ หยุดพัก" : item.status === "error" ? "⚠️ มีข้อผิดพลาดบางไฟล์" : "✅ สำเร็จ";
+
+        top.createSpan({
+          text: `${platformIcon} ${item.deviceName} — ${statusIcon}`,
+        });
+        top.createSpan({
+          text: formatFullDateTimeThai(item.timestamp),
+          attr: { style: "font-weight: 500; color: var(--text-muted);" },
+        });
+
+        card.createDiv({
+          cls: "gdrive-history-item-stats",
+          text:
+            `⬆️ อัปโหลด: ${item.uploaded} | ⬇️ ดาวน์โหลด: ${item.downloaded} | ` +
+            `🗑️ ลบ(เครื่อง/Drive): ${item.deletedLocal}/${item.deletedRemote} | ` +
+            `⚠️ ชนกัน: ${item.conflicts} | ⏭️ ตรงกันแล้ว: ${item.skipped} ไฟล์`,
+        });
+
+        if (item.changedFiles && item.changedFiles.length > 0) {
+          const details = card.createEl("details", { cls: "gdrive-history-files" });
+          details.createEl("summary", {
+            text: `ดูรายชื่อไฟล์ที่มีการเปลี่ยนแปลง (${item.changedFiles.length} รายการ)`,
+            attr: { style: "cursor: pointer; user-select: none;" },
+          });
+          const filePre = details.createDiv({
+            attr: { style: "margin-top: 4px; white-space: pre-wrap;" },
+          });
+          filePre.textContent = item.changedFiles.join("\n");
+        }
+      }
+    }
+
+    // Section 5: Detailed Local Session Log
     if (this.plugin.lastSyncLogs.length > 0) {
-      containerEl.createEl("h3", { text: "4. บันทึกการซิงก์ล่าสุด (Latest Sync Log)" });
+      containerEl.createEl("h3", { text: "5. บันทึกการทำงานละเอียดของรอบล่าสุดบนเครื่องนี้ (Local Debug Log)" });
       const logBox = containerEl.createDiv({ cls: "gdrive-log-box" });
       logBox.textContent = this.plugin.lastSyncLogs.join("\n");
     }

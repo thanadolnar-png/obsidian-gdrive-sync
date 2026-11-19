@@ -2,9 +2,10 @@ import { Notice, Platform, Plugin } from "obsidian";
 import { ensurePersonalPasskey, getValidAccessToken } from "./auth";
 import { GoogleDriveClient } from "./driveClient";
 import { GDriveSyncSettingTab } from "./settings";
-import { SyncEngine } from "./syncEngine";
+import { detectDefaultDeviceName, SyncEngine } from "./syncEngine";
 import {
   DEFAULT_SETTINGS,
+  formatRelativeTimeThai,
   GDriveSyncSettings,
   hasAuthCredentials,
   SyncProgressState,
@@ -81,10 +82,38 @@ export default class GDriveSyncPlugin extends Plugin {
   private statusBarEl: HTMLElement | null = null;
   private autoSyncIntervalId: number | null = null;
   private progressListeners = new Set<(state: SyncProgressState | null) => void>();
+  private wakeLockSentinel: any = null;
+  private wasHiddenDuringSync = false;
+  private resumeOnVisiblePending = false;
+
+  private async acquireWakeLock(): Promise<void> {
+    try {
+      const nav = navigator as any;
+      if (nav?.wakeLock?.request) {
+        this.wakeLockSentinel = await nav.wakeLock.request("screen");
+      }
+    } catch {
+      // Ignore if browser/OS does not grant wakeLock
+    }
+  }
+
+  private async releaseWakeLock(): Promise<void> {
+    try {
+      if (this.wakeLockSentinel) {
+        await this.wakeLockSentinel.release();
+        this.wakeLockSentinel = null;
+      }
+    } catch {
+      this.wakeLockSentinel = null;
+    }
+  }
 
   async onload(): Promise<void> {
     await this.loadSettings();
     ensurePersonalPasskey(this.settings);
+    if (!this.settings.deviceName) {
+      this.settings.deviceName = detectDefaultDeviceName();
+    }
     await this.saveSettings();
 
     this.driveClient = new GoogleDriveClient(() =>
@@ -106,12 +135,20 @@ export default class GDriveSyncPlugin extends Plugin {
     // Status bar (Desktop only)
     if (Platform.isDesktopApp) {
       this.statusBarEl = this.addStatusBarItem();
-      this.updateStatusBar("GDrive: พร้อมซิงก์");
+      this.refreshIdleStatusBar();
       this.statusBarEl.style.cursor = "pointer";
       this.statusBarEl.setAttr("title", "คลิกเพื่อซิงก์กับ Google Drive ส่วนตัวทันที");
       this.statusBarEl.addEventListener("click", () => {
         this.triggerSync(true);
       });
+
+      // Keep relative "ซิงก์ล่าสุดเมื่อ X นาทีที่แล้ว" fresh every minute
+      const statusRefreshId = window.setInterval(() => {
+        if (!this.isSyncing) {
+          this.refreshIdleStatusBar();
+        }
+      }, 60_000);
+      this.registerInterval(statusRefreshId);
     }
 
     // Commands
@@ -132,6 +169,14 @@ export default class GDriveSyncPlugin extends Plugin {
     });
 
     this.addCommand({
+      id: "gdrive-refresh-shared-history",
+      name: "ดึงประวัติการซิงก์ล่าสุดจาก Cloud (Desktop & Mobile Shared History)",
+      callback: async () => {
+        await this.refreshSharedHistoryFromCloud(false);
+      },
+    });
+
+    this.addCommand({
       id: "gdrive-propagate-all-vaults",
       name: "ติดตั้งและแชร์การเชื่อมต่อ Google Drive ไปยังทุก Vault ในคอมเครื่องนี้",
       callback: async () => {
@@ -145,15 +190,41 @@ export default class GDriveSyncPlugin extends Plugin {
     // Configure Auto-Sync Timer
     this.configureAutoSyncTimer();
 
-    // Optional Startup Sync
-    if (this.settings.syncOnStartup && hasAuthCredentials(this.settings)) {
-      window.setTimeout(() => {
-        this.triggerSync(false);
-      }, 3500);
+    // iPadOS / iOS / Mobile background lock-screen resilience & auto-resume
+    this.registerDomEvent(document, "visibilitychange", async () => {
+      if (document.visibilityState === "hidden") {
+        if (this.isSyncing) {
+          this.wasHiddenDuringSync = true;
+          await this.saveSettings();
+        }
+      } else if (document.visibilityState === "visible") {
+        if (this.isSyncing) {
+          await this.acquireWakeLock();
+        } else if (this.resumeOnVisiblePending) {
+          this.resumeOnVisiblePending = false;
+          new Notice("📱 เปิดหน้าจอกลับมาแล้ว: กำลังซิงก์ต่อจากจุดที่ค้างไว้อัตโนมัติ...");
+          window.setTimeout(() => {
+            if (!this.isSyncing) {
+              this.triggerSync(true);
+            }
+          }, 1500);
+        }
+      }
+    });
+
+    // Background pull of shared cross-platform history on startup
+    if (hasAuthCredentials(this.settings)) {
+      window.setTimeout(async () => {
+        await this.refreshSharedHistoryFromCloud(true);
+        if (this.settings.syncOnStartup) {
+          await this.triggerSync(false);
+        }
+      }, 2500);
     }
   }
 
   onunload(): void {
+    this.releaseWakeLock();
     if (this.autoSyncIntervalId !== null) {
       window.clearInterval(this.autoSyncIntervalId);
       this.autoSyncIntervalId = null;
@@ -191,6 +262,55 @@ export default class GDriveSyncPlugin extends Plugin {
     }
   }
 
+  public refreshIdleStatusBar(): void {
+    if (!this.statusBarEl || this.isSyncing) return;
+
+    const shared = this.settings.sharedMetadata;
+    const latestTime = Math.max(this.settings.lastSyncTime || 0, shared?.lastSyncTime || 0);
+
+    if (latestTime <= 0) {
+      this.updateStatusBar("GDrive: ยังไม่เคยซิงก์");
+      return;
+    }
+
+    const timeStr = new Date(latestTime).toLocaleTimeString("th-TH", {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    const relStr = formatRelativeTimeThai(latestTime);
+    const deviceLabel =
+      shared && shared.lastSyncTime >= this.settings.lastSyncTime
+        ? ` • ${shared.lastSyncPlatform === "mobile" ? "📱" : "💻"}${shared.lastSyncDevice}`
+        : "";
+
+    this.updateStatusBar(`GDrive: ซิงก์ล่าสุด ${timeStr} (${relStr}${deviceLabel})`);
+  }
+
+  public async refreshSharedHistoryFromCloud(silent = true): Promise<void> {
+    if (!hasAuthCredentials(this.settings) || this.isSyncing) return;
+    try {
+      const meta = await this.syncEngine.fetchLatestSharedHistory();
+      this.refreshIdleStatusBar();
+      if (!silent) {
+        if (meta && meta.lastSyncTime > 0) {
+          const timeStr = new Date(meta.lastSyncTime).toLocaleString("th-TH");
+          new Notice(
+            `🌐 ประวัติล่าสุดจาก Cloud:\nซิงก์เมื่อ ${timeStr} (${formatRelativeTimeThai(
+              meta.lastSyncTime
+            )})\nโดยอุปกรณ์: ${meta.lastSyncPlatform === "mobile" ? "📱" : "💻"} ${meta.lastSyncDevice}`,
+            6000
+          );
+        } else {
+          new Notice("ยังไม่มีประวัติการซิงก์บน Cloud สำหรับ Vault นี้");
+        }
+      }
+    } catch (err: any) {
+      if (!silent) {
+        new Notice(`ดึงประวัติจาก Cloud ไม่สำเร็จ: ${err?.message || err}`);
+      }
+    }
+  }
+
   public configureAutoSyncTimer(): void {
     if (this.autoSyncIntervalId !== null) {
       window.clearInterval(this.autoSyncIntervalId);
@@ -223,6 +343,9 @@ export default class GDriveSyncPlugin extends Plugin {
     }
 
     this.isSyncing = true;
+    this.wasHiddenDuringSync = false;
+    this.resumeOnVisiblePending = false;
+    await this.acquireWakeLock();
     this.updateStatusBar("GDrive: กำลังซิงก์ 0%...");
 
     let liveNotice: LiveProgressNotice | null = null;
@@ -245,24 +368,31 @@ export default class GDriveSyncPlugin extends Plugin {
       });
 
       this.lastSyncLogs = result.logs;
-      const timeStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      this.updateStatusBar(
-        result.aborted ? `GDrive: หยุดพักเมื่อ ${timeStr}` : `GDrive: ซิงก์แล้ว ${timeStr}`
-      );
+      const timeStr = new Date().toLocaleTimeString("th-TH", { hour: "2-digit", minute: "2-digit" });
 
       liveNotice?.close();
       liveNotice = null;
+      this.isSyncing = false;
       this.emitProgress(null);
+      this.refreshIdleStatusBar();
+
+      if (
+        (result.aborted || result.errors.length > 0) &&
+        (document.visibilityState === "hidden" || this.wasHiddenDuringSync)
+      ) {
+        this.resumeOnVisiblePending = true;
+      }
 
       const shouldNotifyCompletion =
         isManual || this.settings.notifyOnAutoSync || result.errors.length > 0;
 
       if (shouldNotifyCompletion) {
+        const deviceName = this.settings.deviceName || detectDefaultDeviceName();
         const prefix = result.aborted
-          ? `⏹️ หยุดพักการซิงก์ Google Drive (บันทึกความคืบหน้าแล้ว)`
+          ? `⏹️ หยุดพักการซิงก์ Google Drive (${timeStr})`
           : isManual
-          ? `✅ Google Drive Sync สำเร็จ! (${timeStr})`
-          : `🔄 Auto-Sync Google Drive สำเร็จแล้ว! (${timeStr})`;
+          ? `✅ Google Drive Sync สำเร็จ! (${timeStr} • ${deviceName})`
+          : `🔄 Auto-Sync Google Drive สำเร็จแล้ว! (${timeStr} • ${deviceName})`;
 
         const errPart = result.errors.length > 0 ? ` | ❌ ผิดพลาด: ${result.errors.length}` : "";
         new Notice(
@@ -275,15 +405,22 @@ export default class GDriveSyncPlugin extends Plugin {
     } catch (err: any) {
       liveNotice?.close();
       liveNotice = null;
+      this.isSyncing = false;
       this.emitProgress(null);
+
+      if (document.visibilityState === "hidden" || this.wasHiddenDuringSync) {
+        this.resumeOnVisiblePending = true;
+      }
 
       const msg = err?.message || String(err);
       this.lastSyncLogs.push(`[ERROR] ${msg}`);
       this.updateStatusBar("GDrive: ซิงก์ผิดพลาด");
       new Notice(`❌ Google Drive Sync ล้มเหลว: ${msg}`, 8000);
     } finally {
+      await this.releaseWakeLock();
       this.isSyncing = false;
       this.emitProgress(null);
+      this.refreshIdleStatusBar();
     }
   }
 

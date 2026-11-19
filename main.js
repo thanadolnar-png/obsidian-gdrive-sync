@@ -365,6 +365,86 @@ function importAuthBundle(settings, bundleString) {
 
 // src/driveClient.ts
 var import_obsidian2 = require("obsidian");
+
+// src/types.ts
+var SHARED_HISTORY_FILENAME = ".gdrive-sync-history.json";
+var DEFAULT_SETTINGS = {
+  authMode: "personal-script",
+  appsScriptUrl: "",
+  appsScriptPasskey: "",
+  clientId: "",
+  clientSecret: "",
+  accessToken: "",
+  refreshToken: "",
+  tokenExpiresAt: 0,
+  connectedEmail: "",
+  deviceName: "",
+  remoteRootFolder: "ObsidianVaults",
+  vaultFolderName: "",
+  rootFolderIdCache: "",
+  autoSyncIntervalMinutes: 0,
+  syncOnStartup: false,
+  notifyOnAutoSync: true,
+  showLiveProgressNotice: true,
+  syncDeletions: true,
+  conflictStrategy: "keep-both",
+  ignorePatterns: [
+    ".git/**",
+    ".trash/**",
+    "node_modules/**",
+    ".obsidian/workspace*.json",
+    ".obsidian/plugins/obsidian-gdrive-sync/**",
+    "**/.DS_Store",
+    "**/Thumbs.db"
+  ],
+  lastSyncTime: 0,
+  sharedHistoryFileId: "",
+  sharedMetadata: null,
+  syncState: {}
+};
+function isAuthConnected(settings) {
+  if (settings.authMode === "personal-script") {
+    return Boolean(settings.appsScriptUrl.trim() && settings.accessToken);
+  }
+  return Boolean(settings.refreshToken);
+}
+function hasAuthCredentials(settings) {
+  if (settings.authMode === "personal-script") {
+    return Boolean(settings.appsScriptUrl.trim() && settings.appsScriptPasskey.trim());
+  }
+  return Boolean(settings.refreshToken || settings.accessToken);
+}
+function formatRelativeTimeThai(timestamp) {
+  if (!timestamp || timestamp <= 0) return "\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E40\u0E04\u0E22\u0E0B\u0E34\u0E07\u0E01\u0E4C";
+  const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1e3));
+  if (diffSec < 45) return "\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E2A\u0E31\u0E01\u0E04\u0E23\u0E39\u0E48\u0E19\u0E35\u0E49";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `\u0E40\u0E21\u0E37\u0E48\u0E2D ${diffMin} \u0E19\u0E32\u0E17\u0E35\u0E17\u0E35\u0E48\u0E41\u0E25\u0E49\u0E27`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) {
+    const remMin = diffMin % 60;
+    return remMin > 0 ? `\u0E40\u0E21\u0E37\u0E48\u0E2D ${diffHr} \u0E0A\u0E21. ${remMin} \u0E19\u0E32\u0E17\u0E35\u0E17\u0E35\u0E48\u0E41\u0E25\u0E49\u0E27` : `\u0E40\u0E21\u0E37\u0E48\u0E2D ${diffHr} \u0E0A\u0E31\u0E48\u0E27\u0E42\u0E21\u0E07\u0E17\u0E35\u0E48\u0E41\u0E25\u0E49\u0E27`;
+  }
+  const diffDay = Math.floor(diffHr / 24);
+  return `\u0E40\u0E21\u0E37\u0E48\u0E2D ${diffDay} \u0E27\u0E31\u0E19\u0E17\u0E35\u0E48\u0E41\u0E25\u0E49\u0E27`;
+}
+function formatFullDateTimeThai(timestamp) {
+  if (!timestamp || timestamp <= 0) return "-";
+  const d = new Date(timestamp);
+  const dateStr = d.toLocaleDateString("th-TH", {
+    year: "numeric",
+    month: "short",
+    day: "numeric"
+  });
+  const timeStr = d.toLocaleTimeString("th-TH", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit"
+  });
+  return `${dateStr} \u0E40\u0E27\u0E25\u0E32 ${timeStr} (${formatRelativeTimeThai(timestamp)})`;
+}
+
+// src/driveClient.ts
 var DRIVE_FILES_API = "https://www.googleapis.com/drive/v3/files";
 var DRIVE_UPLOAD_API = "https://www.googleapis.com/upload/drive/v3/files";
 var FOLDER_MIME = "application/vnd.google-apps.folder";
@@ -589,478 +669,55 @@ Content-Type: application/octet-stream\r
       throw new Error(`\u0E22\u0E49\u0E32\u0E22\u0E44\u0E1F\u0E25\u0E4C\u0E1A\u0E19 Drive \u0E25\u0E07\u0E16\u0E31\u0E07\u0E02\u0E22\u0E30\u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 (${res.status}): ${res.text}`);
     }
   }
+  async readSharedHistory(vaultRootId) {
+    const escapedName = escapeDriveQueryString(SHARED_HISTORY_FILENAME);
+    const q = `name = '${escapedName}' and '${vaultRootId}' in parents and trashed = false`;
+    const params = new URLSearchParams({
+      q,
+      fields: "files(id, name, modifiedTime)",
+      pageSize: "5",
+      spaces: "drive"
+    });
+    const listRes = await (0, import_obsidian2.requestUrl)({
+      url: `${DRIVE_FILES_API}?${params.toString()}`,
+      method: "GET",
+      headers: await this.authHeaders(),
+      throw: false
+    });
+    if (listRes.status !== 200) {
+      return { fileId: "", metadata: null };
+    }
+    const files = listRes.json?.files || [];
+    if (files.length === 0) {
+      return { fileId: "", metadata: null };
+    }
+    const fileId = files[0].id;
+    try {
+      const buf = await this.downloadFile(fileId);
+      const text = new TextDecoder("utf-8").decode(buf);
+      const parsed = JSON.parse(text);
+      return { fileId, metadata: parsed };
+    } catch {
+      return { fileId, metadata: null };
+    }
+  }
+  async writeSharedHistory(vaultRootId, metadata, existingFileId) {
+    const jsonBytes = new TextEncoder().encode(JSON.stringify(metadata, null, 2));
+    const up = await this.uploadFile(
+      vaultRootId,
+      SHARED_HISTORY_FILENAME,
+      jsonBytes.buffer,
+      existingFileId || void 0
+    );
+    return up.id;
+  }
 };
 
 // src/settings.ts
-var import_obsidian3 = require("obsidian");
-
-// src/types.ts
-var DEFAULT_SETTINGS = {
-  authMode: "personal-script",
-  appsScriptUrl: "",
-  appsScriptPasskey: "",
-  clientId: "",
-  clientSecret: "",
-  accessToken: "",
-  refreshToken: "",
-  tokenExpiresAt: 0,
-  connectedEmail: "",
-  remoteRootFolder: "ObsidianVaults",
-  vaultFolderName: "",
-  rootFolderIdCache: "",
-  autoSyncIntervalMinutes: 0,
-  notifyOnAutoSync: true,
-  syncOnStartup: false,
-  syncDeletions: true,
-  conflictStrategy: "keep-both",
-  ignorePatterns: [
-    ".git/**",
-    ".trash/**",
-    "node_modules/**",
-    ".obsidian/workspace*.json",
-    ".obsidian/plugins/obsidian-gdrive-sync/**",
-    "**/.DS_Store",
-    "**/Thumbs.db"
-  ],
-  lastSyncTime: 0,
-  syncState: {}
-};
-function isAuthConnected(settings) {
-  if (settings.authMode === "personal-script") {
-    return Boolean(settings.appsScriptUrl.trim() && settings.accessToken);
-  }
-  return Boolean(settings.refreshToken);
-}
-function hasAuthCredentials(settings) {
-  if (settings.authMode === "personal-script") {
-    return Boolean(settings.appsScriptUrl.trim() && settings.appsScriptPasskey.trim());
-  }
-  return Boolean(settings.refreshToken || settings.accessToken);
-}
-
-// src/settings.ts
-var PersonalScriptGuideModal = class extends import_obsidian3.Modal {
-  constructor(app, code) {
-    super(app);
-    this.code = code;
-  }
-  onOpen() {
-    const { contentEl } = this;
-    contentEl.empty();
-    contentEl.createEl("h3", { text: "\u0E42\u0E04\u0E49\u0E14\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27 (\u0E44\u0E21\u0E48\u0E15\u0E49\u0E2D\u0E07\u0E43\u0E0A\u0E49 Google Cloud)" });
-    const steps = contentEl.createDiv({ cls: "gdrive-help-card" });
-    steps.innerHTML = `
-      <b>\u0E27\u0E34\u0E18\u0E35\u0E17\u0E33\u0E17\u0E35\u0E25\u0E30\u0E02\u0E31\u0E49\u0E19\u0E15\u0E2D\u0E19 (\u0E17\u0E33\u0E04\u0E23\u0E31\u0E49\u0E07\u0E40\u0E14\u0E35\u0E22\u0E27 \u0E43\u0E0A\u0E49\u0E44\u0E14\u0E49\u0E17\u0E31\u0E49\u0E07\u0E04\u0E2D\u0E21\u0E41\u0E25\u0E30\u0E21\u0E37\u0E2D\u0E16\u0E37\u0E2D):</b>
-      <ol style="margin: 6px 0 0 18px; padding: 0;">
-        <li>\u0E01\u0E14\u0E1B\u0E38\u0E48\u0E21 <b>"\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E42\u0E04\u0E49\u0E14\u0E14\u0E49\u0E32\u0E19\u0E25\u0E48\u0E32\u0E07"</b> \u0E41\u0E25\u0E49\u0E27\u0E40\u0E1B\u0E34\u0E14\u0E40\u0E27\u0E47\u0E1A <a href="https://script.google.com/home" target="_blank">script.google.com</a> (\u0E25\u0E47\u0E2D\u0E01\u0E2D\u0E34\u0E19\u0E14\u0E49\u0E27\u0E22 Gmail \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E02\u0E2D\u0E07\u0E04\u0E38\u0E13)</li>
-        <li>\u0E01\u0E14\u0E1B\u0E38\u0E48\u0E21 <b>"+ \u0E42\u0E04\u0E23\u0E07\u0E01\u0E32\u0E23\u0E43\u0E2B\u0E21\u0E48 (New project)"</b> \u0E21\u0E38\u0E21\u0E0B\u0E49\u0E32\u0E22\u0E1A\u0E19</li>
-        <li>\u0E25\u0E1A\u0E42\u0E04\u0E49\u0E14\u0E40\u0E14\u0E34\u0E21\u0E43\u0E19\u0E2B\u0E19\u0E49\u0E32\u0E08\u0E2D\u0E2D\u0E2D\u0E01\u0E17\u0E31\u0E49\u0E07\u0E2B\u0E21\u0E14 \u0E41\u0E25\u0E49\u0E27\u0E27\u0E32\u0E07\u0E42\u0E04\u0E49\u0E14\u0E17\u0E35\u0E48\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E44\u0E1B\u0E25\u0E07\u0E41\u0E17\u0E19 \u0E08\u0E32\u0E01\u0E19\u0E31\u0E49\u0E19\u0E01\u0E14 <b>Ctrl+S</b> \u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01</li>
-        <li>\u0E01\u0E14\u0E1B\u0E38\u0E48\u0E21\u0E2A\u0E35\u0E19\u0E49\u0E33\u0E40\u0E07\u0E34\u0E19\u0E21\u0E38\u0E21\u0E02\u0E27\u0E32\u0E1A\u0E19 <b>"\u0E01\u0E32\u0E23\u0E17\u0E33\u0E43\u0E2B\u0E49\u0E43\u0E0A\u0E49\u0E07\u0E32\u0E19\u0E44\u0E14\u0E49 (Deploy)"</b> &rarr; \u0E40\u0E25\u0E37\u0E2D\u0E01 <b>"\u0E01\u0E32\u0E23\u0E17\u0E33\u0E43\u0E2B\u0E49\u0E43\u0E0A\u0E49\u0E07\u0E32\u0E19\u0E44\u0E14\u0E49\u0E23\u0E32\u0E22\u0E01\u0E32\u0E23\u0E43\u0E2B\u0E21\u0E48 (New deployment)"</b></li>
-        <li>\u0E04\u0E25\u0E34\u0E01\u0E44\u0E2D\u0E04\u0E2D\u0E19\u0E23\u0E39\u0E1B\u0E40\u0E1F\u0E37\u0E2D\u0E07 \u2699\uFE0F \u0E02\u0E49\u0E32\u0E07\u0E04\u0E33\u0E27\u0E48\u0E32\u0E40\u0E25\u0E37\u0E2D\u0E01\u0E1B\u0E23\u0E30\u0E40\u0E20\u0E17 &rarr; \u0E40\u0E25\u0E37\u0E2D\u0E01 <b>"\u0E40\u0E27\u0E47\u0E1A\u0E41\u0E2D\u0E1B (Web app)"</b></li>
-        <li>\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32 2 \u0E0A\u0E48\u0E2D\u0E07\u0E19\u0E35\u0E49:
-          <ul>
-            <li><b>\u0E14\u0E33\u0E40\u0E19\u0E34\u0E19\u0E01\u0E32\u0E23\u0E43\u0E19\u0E10\u0E32\u0E19\u0E30 (Execute as):</b> \u0E40\u0E25\u0E37\u0E2D\u0E01 <b>"\u0E09\u0E31\u0E19 (Me)"</b></li>
-            <li><b>\u0E1C\u0E39\u0E49\u0E17\u0E35\u0E48\u0E21\u0E35\u0E2A\u0E34\u0E17\u0E18\u0E34\u0E4C\u0E40\u0E02\u0E49\u0E32\u0E16\u0E36\u0E07 (Who has access):</b> \u0E40\u0E25\u0E37\u0E2D\u0E01 <b>"\u0E17\u0E38\u0E01\u0E04\u0E19 (Anyone)"</b></li>
-          </ul>
-        </li>
-        <li>\u0E01\u0E14\u0E1B\u0E38\u0E48\u0E21 <b>"\u0E17\u0E33\u0E43\u0E2B\u0E49\u0E43\u0E0A\u0E49\u0E07\u0E32\u0E19\u0E44\u0E14\u0E49 (Deploy)"</b> &rarr; \u0E01\u0E14 <b>"\u0E43\u0E2B\u0E49\u0E2A\u0E34\u0E17\u0E18\u0E34\u0E4C\u0E40\u0E02\u0E49\u0E32\u0E16\u0E36\u0E07 (Authorize access)"</b> &rarr; \u0E40\u0E25\u0E37\u0E2D\u0E01\u0E1A\u0E31\u0E0D\u0E0A\u0E35 Gmail \u0E02\u0E2D\u0E07\u0E04\u0E38\u0E13 (\u0E2B\u0E32\u0E01\u0E02\u0E36\u0E49\u0E19\u0E2B\u0E19\u0E49\u0E32\u0E40\u0E15\u0E37\u0E2D\u0E19 Google hasn't verified this app \u0E43\u0E2B\u0E49\u0E01\u0E14 <b>Advanced / \u0E02\u0E31\u0E49\u0E19\u0E2A\u0E39\u0E07</b> &rarr; <b>Go to ... (unsafe)</b> &rarr; <b>Allow / \u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15</b>)</li>
-        <li>\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E25\u0E34\u0E07\u0E01\u0E4C <b>Web app URL</b> (\u0E17\u0E35\u0E48\u0E25\u0E07\u0E17\u0E49\u0E32\u0E22\u0E14\u0E49\u0E27\u0E22 <code>/exec</code>) \u0E01\u0E25\u0E31\u0E1A\u0E21\u0E32\u0E27\u0E32\u0E07\u0E43\u0E19\u0E0A\u0E48\u0E2D\u0E07\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E02\u0E2D\u0E07 Obsidian \u0E44\u0E14\u0E49\u0E40\u0E25\u0E22\u0E04\u0E23\u0E31\u0E1A!</li>
-      </ol>
-    `;
-    const copyBtn = contentEl.createEl("button", {
-      text: "\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E42\u0E04\u0E49\u0E14\u0E14\u0E49\u0E32\u0E19\u0E25\u0E48\u0E32\u0E07",
-      cls: "mod-cta",
-      attr: { style: "margin-bottom: 10px;" }
-    });
-    copyBtn.addEventListener("click", async () => {
-      await navigator.clipboard.writeText(this.code);
-      new import_obsidian3.Notice("\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E42\u0E04\u0E49\u0E14\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E40\u0E23\u0E35\u0E22\u0E1A\u0E23\u0E49\u0E2D\u0E22\u0E41\u0E25\u0E49\u0E27!");
-    });
-    const pre = contentEl.createEl("textarea", {
-      cls: "gdrive-log-box",
-      attr: { rows: "12", readonly: "true", style: "width: 100%;" }
-    });
-    pre.value = this.code;
-  }
-  onClose() {
-    this.contentEl.empty();
-  }
-};
-var ManualAuthCodeModal = class extends import_obsidian3.Modal {
-  constructor(app, plugin, authUrl, verifier, onDone) {
-    super(app);
-    this.plugin = plugin;
-    this.authUrl = authUrl;
-    this.verifier = verifier;
-    this.onDone = onDone;
-  }
-  onOpen() {
-    const { contentEl } = this;
-    contentEl.empty();
-    contentEl.createEl("h3", { text: "\u0E22\u0E37\u0E19\u0E22\u0E31\u0E19\u0E15\u0E31\u0E27\u0E15\u0E19 Google Drive" });
-    const info = contentEl.createDiv({ cls: "gdrive-help-card" });
-    info.innerHTML = import_obsidian3.Platform.isDesktopApp ? `\u0E23\u0E30\u0E1A\u0E1A\u0E44\u0E14\u0E49\u0E40\u0E1B\u0E34\u0E14\u0E2B\u0E19\u0E49\u0E32\u0E40\u0E27\u0E47\u0E1A Google Login \u0E43\u0E19\u0E40\u0E1A\u0E23\u0E32\u0E27\u0E4C\u0E40\u0E0B\u0E2D\u0E23\u0E4C\u0E41\u0E25\u0E49\u0E27<br>\u2022 <b>\u0E1A\u0E19\u0E04\u0E2D\u0E21\u0E1E\u0E34\u0E27\u0E40\u0E15\u0E2D\u0E23\u0E4C:</b> \u0E40\u0E21\u0E37\u0E48\u0E2D\u0E01\u0E14 "\u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15 (Allow)" \u0E23\u0E30\u0E1A\u0E1A\u0E08\u0E30\u0E23\u0E31\u0E1A\u0E04\u0E48\u0E32\u0E01\u0E25\u0E31\u0E1A\u0E21\u0E32\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34\u0E41\u0E25\u0E30\u0E2B\u0E19\u0E49\u0E32\u0E15\u0E48\u0E32\u0E07\u0E19\u0E35\u0E49\u0E08\u0E30\u0E1B\u0E34\u0E14\u0E40\u0E2D\u0E07<br>\u2022 <b>\u0E01\u0E23\u0E13\u0E35\u0E2A\u0E33\u0E23\u0E2D\u0E07 / \u0E1A\u0E19\u0E21\u0E37\u0E2D\u0E16\u0E37\u0E2D:</b> \u0E2B\u0E32\u0E01\u0E40\u0E1A\u0E23\u0E32\u0E27\u0E4C\u0E40\u0E0B\u0E2D\u0E23\u0E4C\u0E04\u0E49\u0E32\u0E07\u0E17\u0E35\u0E48\u0E2B\u0E19\u0E49\u0E32 <code>127.0.0.1:53682/callback?code=...</code> \u0E43\u0E2B\u0E49\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01 URL \u0E17\u0E31\u0E49\u0E07\u0E41\u0E16\u0E1A\u0E14\u0E49\u0E32\u0E19\u0E1A\u0E19\u0E21\u0E32\u0E27\u0E32\u0E07\u0E43\u0E19\u0E0A\u0E48\u0E2D\u0E07\u0E14\u0E49\u0E32\u0E19\u0E25\u0E48\u0E32\u0E07\u0E19\u0E35\u0E49\u0E44\u0E14\u0E49\u0E40\u0E25\u0E22\u0E04\u0E23\u0E31\u0E1A` : `\u0E1A\u0E19\u0E21\u0E37\u0E2D\u0E16\u0E37\u0E2D \u0E2B\u0E25\u0E31\u0E07\u0E08\u0E32\u0E01\u0E01\u0E14 "\u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15 (Allow)" \u0E43\u0E19\u0E40\u0E1A\u0E23\u0E32\u0E27\u0E4C\u0E40\u0E0B\u0E2D\u0E23\u0E4C\u0E41\u0E25\u0E49\u0E27 \u0E2B\u0E19\u0E49\u0E32\u0E40\u0E27\u0E47\u0E1A\u0E08\u0E30\u0E40\u0E1B\u0E25\u0E35\u0E48\u0E22\u0E19\u0E44\u0E1B\u0E17\u0E35\u0E48 URL <code>http://127.0.0.1:53682/callback?code=...</code><br>\u0E43\u0E2B\u0E49 <b>\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01 URL \u0E17\u0E31\u0E49\u0E07\u0E2B\u0E21\u0E14\u0E08\u0E32\u0E01\u0E41\u0E16\u0E1A\u0E17\u0E35\u0E48\u0E2D\u0E22\u0E39\u0E48 (Address Bar)</b> \u0E21\u0E32\u0E27\u0E32\u0E07\u0E43\u0E19\u0E0A\u0E48\u0E2D\u0E07\u0E14\u0E49\u0E32\u0E19\u0E25\u0E48\u0E32\u0E07\u0E19\u0E35\u0E49\u0E04\u0E23\u0E31\u0E1A`;
-    const linkBtnDiv = contentEl.createDiv({ attr: { style: "margin-bottom: 12px;" } });
-    const reopenBtn = linkBtnDiv.createEl("button", { text: "\u0E40\u0E1B\u0E34\u0E14\u0E25\u0E34\u0E07\u0E01\u0E4C Google Login \u0E2D\u0E35\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07" });
-    reopenBtn.addEventListener("click", () => {
-      window.open(this.authUrl, "_blank");
-    });
-    const inputEl = contentEl.createEl("input", {
-      type: "text",
-      placeholder: "\u0E27\u0E32\u0E07 URL (http://127.0.0.1:53682/callback?code=...) \u0E2B\u0E23\u0E37\u0E2D Code \u0E17\u0E35\u0E48\u0E19\u0E35\u0E48",
-      cls: "gdrive-code-input"
-    });
-    const submitBtn = contentEl.createEl("button", {
-      text: "\u0E22\u0E37\u0E19\u0E22\u0E31\u0E19\u0E23\u0E2B\u0E31\u0E2A\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D",
-      cls: "mod-cta"
-    });
-    submitBtn.addEventListener("click", async () => {
-      const val = inputEl.value.trim();
-      if (!val) {
-        new import_obsidian3.Notice("\u0E01\u0E23\u0E38\u0E13\u0E32\u0E27\u0E32\u0E07 URL \u0E2B\u0E23\u0E37\u0E2D Authorization Code \u0E01\u0E48\u0E2D\u0E19\u0E04\u0E23\u0E31\u0E1A");
-        return;
-      }
-      submitBtn.disabled = true;
-      submitBtn.textContent = "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A...";
-      try {
-        await exchangeCodeForTokens(this.plugin.settings, val, this.verifier, LOOPBACK_REDIRECT_URI);
-        await this.plugin.saveSettings();
-        new import_obsidian3.Notice(`\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D Google Drive \u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 (${this.plugin.settings.connectedEmail || "Connected"})`);
-        this.onDone();
-        this.close();
-      } catch (err) {
-        new import_obsidian3.Notice(`\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08: ${err?.message || err}`);
-        submitBtn.disabled = false;
-        submitBtn.textContent = "\u0E22\u0E37\u0E19\u0E22\u0E31\u0E19\u0E23\u0E2B\u0E31\u0E2A\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D";
-      }
-    });
-  }
-  onClose() {
-    this.contentEl.empty();
-  }
-};
-var ImportAuthBundleModal = class extends import_obsidian3.Modal {
-  constructor(app, plugin, onDone) {
-    super(app);
-    this.plugin = plugin;
-    this.onDone = onDone;
-  }
-  onOpen() {
-    const { contentEl } = this;
-    contentEl.empty();
-    contentEl.createEl("h3", { text: "\u0E19\u0E33\u0E40\u0E02\u0E49\u0E32 Auth Bundle (\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E21\u0E37\u0E2D\u0E16\u0E37\u0E2D\u0E2B\u0E23\u0E37\u0E2D Vault \u0E2D\u0E37\u0E48\u0E19)" });
-    contentEl.createEl("p", {
-      text: "\u0E27\u0E32\u0E07\u0E02\u0E49\u0E2D\u0E04\u0E27\u0E32\u0E21 Auth Bundle \u0E17\u0E35\u0E48\u0E01\u0E14\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E08\u0E32\u0E01\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E04\u0E2D\u0E21\u0E1E\u0E34\u0E27\u0E40\u0E15\u0E2D\u0E23\u0E4C\u0E17\u0E35\u0E48\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D Google Drive \u0E41\u0E25\u0E49\u0E27:"
-    });
-    const inputEl = contentEl.createEl("textarea", {
-      cls: "gdrive-code-input",
-      attr: { rows: "4", placeholder: "\u0E27\u0E32\u0E07\u0E42\u0E04\u0E49\u0E14 Auth Bundle \u0E17\u0E35\u0E48\u0E19\u0E35\u0E48..." }
-    });
-    const btn = contentEl.createEl("button", { text: "\u0E19\u0E33\u0E40\u0E02\u0E49\u0E32\u0E01\u0E32\u0E23\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E41\u0E25\u0E30\u0E1A\u0E31\u0E0D\u0E0A\u0E35", cls: "mod-cta" });
-    btn.addEventListener("click", async () => {
-      try {
-        importAuthBundle(this.plugin.settings, inputEl.value);
-        await this.plugin.saveSettings();
-        new import_obsidian3.Notice("\u0E19\u0E33\u0E40\u0E02\u0E49\u0E32\u0E1A\u0E31\u0E0D\u0E0A\u0E35 Google Drive \u0E40\u0E23\u0E35\u0E22\u0E1A\u0E23\u0E49\u0E2D\u0E22\u0E41\u0E25\u0E49\u0E27!");
-        this.onDone();
-        this.close();
-      } catch (err) {
-        new import_obsidian3.Notice(`\u0E19\u0E33\u0E40\u0E02\u0E49\u0E32\u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08: ${err?.message || err}`);
-      }
-    });
-  }
-  onClose() {
-    this.contentEl.empty();
-  }
-};
-var GDriveSyncSettingTab = class extends import_obsidian3.PluginSettingTab {
-  constructor(app, plugin) {
-    super(app, plugin);
-    this.unsubscribeProgress = null;
-    this.plugin = plugin;
-  }
-  hide() {
-    if (this.unsubscribeProgress) {
-      this.unsubscribeProgress();
-      this.unsubscribeProgress = null;
-    }
-  }
-  display() {
-    if (this.unsubscribeProgress) {
-      this.unsubscribeProgress();
-      this.unsubscribeProgress = null;
-    }
-    const { containerEl } = this;
-    containerEl.empty();
-    const passkey = ensurePersonalPasskey(this.plugin.settings);
-    containerEl.createEl("h2", { text: "Google Drive 2-Way Sync (\u0E0B\u0E34\u0E07\u0E01\u0E4C Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27)" });
-    const isConnected = isAuthConnected(this.plugin.settings);
-    const canSync = hasAuthCredentials(this.plugin.settings);
-    const statusBanner = containerEl.createDiv({ cls: "gdrive-status-banner" });
-    const leftStatus = statusBanner.createDiv();
-    leftStatus.createSpan({
-      cls: `gdrive-status-badge ${isConnected ? "is-connected" : "is-disconnected"}`,
-      text: isConnected ? `\u25CF \u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E41\u0E25\u0E49\u0E27 (${this.plugin.settings.connectedEmail || "\u0E1E\u0E23\u0E49\u0E2D\u0E21\u0E0B\u0E34\u0E07\u0E01\u0E4C"})` : "\u25CF \u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27"
-    });
-    if (this.plugin.settings.lastSyncTime > 0) {
-      const lastSyncDiv = leftStatus.createDiv({
-        text: `\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14: ${new Date(this.plugin.settings.lastSyncTime).toLocaleString()}`
-      });
-      lastSyncDiv.style.fontSize = "0.82em";
-      lastSyncDiv.style.color = "var(--text-muted)";
-      lastSyncDiv.style.marginTop = "4px";
-    }
-    const actionBtnGroup = statusBanner.createDiv({ attr: { style: "display: flex; gap: 8px;" } });
-    const syncNowBtn = actionBtnGroup.createEl("button", {
-      text: this.plugin.isSyncing ? "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E2D\u0E22\u0E39\u0E48..." : "Sync \u0E15\u0E2D\u0E19\u0E19\u0E35\u0E49\u0E40\u0E25\u0E22",
-      cls: "mod-cta"
-    });
-    syncNowBtn.disabled = !canSync || this.plugin.isSyncing;
-    syncNowBtn.addEventListener("click", async () => {
-      syncNowBtn.disabled = true;
-      syncNowBtn.textContent = "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E2D\u0E22\u0E39\u0E48...";
-      await this.plugin.triggerSync(true);
-      this.display();
-    });
-    const progressCard = containerEl.createDiv({ cls: "gdrive-progress-card" });
-    progressCard.style.display = this.plugin.isSyncing ? "block" : "none";
-    const progHeader = progressCard.createDiv({ cls: "gdrive-progress-header" });
-    const progTitle = progHeader.createSpan({ text: "\u{1F504} \u0E01\u0E33\u0E25\u0E31\u0E07\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E01\u0E31\u0E1A Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27..." });
-    const progPercent = progHeader.createSpan({ text: "0%" });
-    const progTrack = progressCard.createDiv({ cls: "gdrive-progress-track" });
-    const progFill = progTrack.createDiv({ cls: "gdrive-progress-fill" });
-    progFill.style.width = "0%";
-    const progFile = progressCard.createDiv({
-      cls: "gdrive-progress-file",
-      text: "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19..."
-    });
-    const progFooter = progressCard.createDiv({ cls: "gdrive-progress-stats" });
-    const progStats = progFooter.createSpan({
-      text: "\u2B06\uFE0F \u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14: 0 | \u2B07\uFE0F \u0E14\u0E32\u0E27\u0E19\u0E4C\u0E42\u0E2B\u0E25\u0E14: 0 | \u23ED\uFE0F \u0E15\u0E23\u0E07\u0E01\u0E31\u0E19\u0E41\u0E25\u0E49\u0E27: 0"
-    });
-    const stopBtn = progFooter.createEl("button", {
-      text: "\u23F9\uFE0F \u0E2B\u0E22\u0E38\u0E14\u0E1E\u0E31\u0E01\u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C (\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E04\u0E27\u0E32\u0E21\u0E04\u0E37\u0E1A\u0E2B\u0E19\u0E49\u0E32)"
-    });
-    stopBtn.addEventListener("click", () => {
-      stopBtn.disabled = true;
-      stopBtn.textContent = "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E2B\u0E22\u0E38\u0E14\u0E41\u0E25\u0E30\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01...";
-      this.plugin.requestStopSync();
-    });
-    const renderProgress = (state) => {
-      if (!state) {
-        progressCard.style.display = "none";
-        syncNowBtn.disabled = !canSync;
-        syncNowBtn.textContent = "Sync \u0E15\u0E2D\u0E19\u0E19\u0E35\u0E49\u0E40\u0E25\u0E22";
-        return;
-      }
-      progressCard.style.display = "block";
-      syncNowBtn.disabled = true;
-      syncNowBtn.textContent = "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E2D\u0E22\u0E39\u0E48...";
-      if (state.phase === "syncing" && state.total > 0) {
-        progTitle.textContent = `\u{1F504} \u0E01\u0E33\u0E25\u0E31\u0E07\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E44\u0E1F\u0E25\u0E4C (${state.current} / ${state.total} \u0E44\u0E1F\u0E25\u0E4C)`;
-      } else {
-        progTitle.textContent = `\u{1F504} ${state.message}`;
-      }
-      progPercent.textContent = `${state.percent}%`;
-      progFill.style.width = `${state.percent}%`;
-      progFile.textContent = state.currentFile ? `\u0E44\u0E1F\u0E25\u0E4C\u0E1B\u0E31\u0E08\u0E08\u0E38\u0E1A\u0E31\u0E19: ${state.currentFile}` : state.message;
-      progStats.textContent = `\u2B06\uFE0F \u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14: ${state.uploaded} | \u2B07\uFE0F \u0E14\u0E32\u0E27\u0E19\u0E4C\u0E42\u0E2B\u0E25\u0E14: ${state.downloaded} | \u23ED\uFE0F \u0E15\u0E23\u0E07\u0E01\u0E31\u0E19\u0E41\u0E25\u0E49\u0E27: ${state.skipped} | \u26A0\uFE0F \u0E0A\u0E19\u0E01\u0E31\u0E19: ${state.conflicts}`;
-    };
-    if (this.plugin.currentProgress) {
-      renderProgress(this.plugin.currentProgress);
-    }
-    this.unsubscribeProgress = this.plugin.onProgressChange(renderProgress);
-    containerEl.createEl("h3", { text: "1. \u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E01\u0E31\u0E1A Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E02\u0E2D\u0E07\u0E04\u0E38\u0E13" });
-    new import_obsidian3.Setting(containerEl).setName("\u0E23\u0E39\u0E1B\u0E41\u0E1A\u0E1A\u0E01\u0E32\u0E23\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D").setDesc("\u0E41\u0E19\u0E30\u0E19\u0E33 'Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27 (Apps Script)' \u0E40\u0E1E\u0E23\u0E32\u0E30\u0E17\u0E33\u0E43\u0E19 Drive \u0E15\u0E31\u0E27\u0E40\u0E2D\u0E07\u0E44\u0E14\u0E49\u0E40\u0E25\u0E22 \u0E44\u0E21\u0E48\u0E15\u0E49\u0E2D\u0E07\u0E43\u0E0A\u0E49 Google Cloud Console").addDropdown(
-      (drop) => drop.addOption("personal-script", "Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27 (\u0E1C\u0E48\u0E32\u0E19 Apps Script \u2014 \u0E44\u0E21\u0E48\u0E15\u0E49\u0E2D\u0E07\u0E43\u0E0A\u0E49 Google Cloud \u0E41\u0E19\u0E30\u0E19\u0E33!)").addOption("oauth", "OAuth 2.0 \u0E02\u0E31\u0E49\u0E19\u0E2A\u0E39\u0E07 (\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E1C\u0E39\u0E49\u0E17\u0E35\u0E48\u0E21\u0E35 Client ID / Secret \u0E40\u0E2D\u0E07)").setValue(this.plugin.settings.authMode).onChange(async (value) => {
-        this.plugin.settings.authMode = value;
-        await this.plugin.saveSettings();
-        this.display();
-      })
-    );
-    if (this.plugin.settings.authMode === "personal-script") {
-      const scriptCode = generatePersonalAppsScriptCode(passkey);
-      const guideCard = containerEl.createDiv({ cls: "gdrive-help-card" });
-      guideCard.innerHTML = `<b>\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E43\u0E19 3 \u0E02\u0E31\u0E49\u0E19\u0E15\u0E2D\u0E19\u0E07\u0E48\u0E32\u0E22\u0E46 (\u0E44\u0E21\u0E48\u0E15\u0E49\u0E2D\u0E07\u0E2A\u0E21\u0E31\u0E04\u0E23 Google Cloud):</b><br>1\uFE0F\u20E3 \u0E01\u0E14\u0E1B\u0E38\u0E48\u0E21 <b>"1. \u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E42\u0E04\u0E49\u0E14\u0E2A\u0E04\u0E23\u0E34\u0E1B\u0E15\u0E4C"</b> \u0E14\u0E49\u0E32\u0E19\u0E25\u0E48\u0E32\u0E07<br>2\uFE0F\u20E3 \u0E01\u0E14\u0E1B\u0E38\u0E48\u0E21 <b>"2. \u0E40\u0E1B\u0E34\u0E14 script.google.com"</b> &rarr; \u0E01\u0E14 <b>\u0E42\u0E04\u0E23\u0E07\u0E01\u0E32\u0E23\u0E43\u0E2B\u0E21\u0E48 (New project)</b> &rarr; \u0E27\u0E32\u0E07\u0E42\u0E04\u0E49\u0E14\u0E17\u0E31\u0E1A\u0E17\u0E31\u0E49\u0E07\u0E2B\u0E21\u0E14 &rarr; \u0E01\u0E14 <b>Deploy (\u0E01\u0E32\u0E23\u0E17\u0E33\u0E43\u0E2B\u0E49\u0E43\u0E0A\u0E49\u0E07\u0E32\u0E19\u0E44\u0E14\u0E49) &gt; New deployment &gt; Web app</b> (\u0E40\u0E25\u0E37\u0E2D\u0E01 Execute as: <b>Me/\u0E09\u0E31\u0E19</b> \u0E41\u0E25\u0E30 Who has access: <b>Anyone/\u0E17\u0E38\u0E01\u0E04\u0E19</b>)<br>3\uFE0F\u20E3 \u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E25\u0E34\u0E07\u0E01\u0E4C <b>Web app URL</b> \u0E17\u0E35\u0E48\u0E44\u0E14\u0E49\u0E21\u0E32\u0E27\u0E32\u0E07\u0E43\u0E19\u0E0A\u0E48\u0E2D\u0E07\u0E14\u0E49\u0E32\u0E19\u0E25\u0E48\u0E32\u0E07 \u0E41\u0E25\u0E49\u0E27\u0E01\u0E14 <b>"\u0E17\u0E14\u0E2A\u0E2D\u0E1A\u0E41\u0E25\u0E30\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D"</b>`;
-      new import_obsidian3.Setting(containerEl).setName("\u0E02\u0E31\u0E49\u0E19\u0E17\u0E35\u0E48 1 & 2: \u0E19\u0E33\u0E42\u0E04\u0E49\u0E14\u0E44\u0E1B\u0E27\u0E32\u0E07\u0E43\u0E19 Google Apps Script \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27").setDesc("\u0E42\u0E04\u0E49\u0E14\u0E19\u0E35\u0E49\u0E1D\u0E31\u0E07\u0E23\u0E2B\u0E31\u0E2A\u0E1B\u0E25\u0E2D\u0E14\u0E20\u0E31\u0E22\u0E40\u0E09\u0E1E\u0E32\u0E30\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E02\u0E2D\u0E07\u0E04\u0E38\u0E13\u0E44\u0E27\u0E49\u0E41\u0E25\u0E49\u0E27 (\u0E17\u0E33\u0E07\u0E32\u0E19\u0E43\u0E19 Google Drive \u0E02\u0E2D\u0E07\u0E04\u0E38\u0E13\u0E42\u0E14\u0E22\u0E15\u0E23\u0E07 100%)").addButton(
-        (btn) => btn.setButtonText("1. \u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E42\u0E04\u0E49\u0E14\u0E2A\u0E04\u0E23\u0E34\u0E1B\u0E15\u0E4C").setCta().onClick(async () => {
-          await navigator.clipboard.writeText(scriptCode);
-          await this.plugin.saveSettings();
-          new import_obsidian3.Notice("\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E42\u0E04\u0E49\u0E14\u0E40\u0E23\u0E35\u0E22\u0E1A\u0E23\u0E49\u0E2D\u0E22! \u0E01\u0E14\u0E1B\u0E38\u0E48\u0E21 '2. \u0E40\u0E1B\u0E34\u0E14 script.google.com' \u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E19\u0E33\u0E44\u0E1B\u0E27\u0E32\u0E07\u0E44\u0E14\u0E49\u0E40\u0E25\u0E22\u0E04\u0E23\u0E31\u0E1A");
-        })
-      ).addButton(
-        (btn) => btn.setButtonText("2. \u0E40\u0E1B\u0E34\u0E14 script.google.com").onClick(() => {
-          window.open("https://script.google.com/home", "_blank");
-        })
-      ).addButton(
-        (btn) => btn.setButtonText("\u0E14\u0E39\u0E27\u0E34\u0E18\u0E35\u0E17\u0E33\u0E25\u0E30\u0E40\u0E2D\u0E35\u0E22\u0E14 & \u0E14\u0E39\u0E42\u0E04\u0E49\u0E14").onClick(() => {
-          new PersonalScriptGuideModal(this.app, scriptCode).open();
-        })
-      );
-      new import_obsidian3.Setting(containerEl).setName("\u0E02\u0E31\u0E49\u0E19\u0E17\u0E35\u0E48 3: \u0E27\u0E32\u0E07\u0E25\u0E34\u0E07\u0E01\u0E4C Web App URL \u0E08\u0E32\u0E01 Google Apps Script").setDesc("\u0E25\u0E34\u0E07\u0E01\u0E4C\u0E17\u0E35\u0E48\u0E02\u0E36\u0E49\u0E19\u0E15\u0E49\u0E19\u0E14\u0E49\u0E27\u0E22 https://script.google.com/macros/s/... \u0E41\u0E25\u0E30\u0E25\u0E07\u0E17\u0E49\u0E32\u0E22\u0E14\u0E49\u0E27\u0E22 /exec").addText((text) => {
-        text.inputEl.style.width = "320px";
-        text.setPlaceholder("https://script.google.com/macros/s/.../exec").setValue(this.plugin.settings.appsScriptUrl).onChange(async (value) => {
-          this.plugin.settings.appsScriptUrl = value.trim();
-          await this.plugin.saveSettings();
-        });
-      }).addButton(
-        (btn) => btn.setButtonText("\u0E17\u0E14\u0E2A\u0E2D\u0E1A\u0E41\u0E25\u0E30\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27").setCta().onClick(async () => {
-          try {
-            new import_obsidian3.Notice("\u0E01\u0E33\u0E25\u0E31\u0E07\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E44\u0E1B\u0E22\u0E31\u0E07 Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E02\u0E2D\u0E07\u0E04\u0E38\u0E13...");
-            await fetchTokenFromPersonalScript(this.plugin.settings, () => this.plugin.saveSettings());
-            new import_obsidian3.Notice(
-              `\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08! (${this.plugin.settings.connectedEmail || "Connected"})`
-            );
-            this.display();
-          } catch (err) {
-            new import_obsidian3.Notice(`\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08: ${err?.message || err}`, 8e3);
-          }
-        })
-      );
-      new import_obsidian3.Setting(containerEl).setName("\u0E23\u0E2B\u0E31\u0E2A\u0E25\u0E31\u0E1A\u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27 (Passkey)").setDesc("\u0E23\u0E30\u0E1A\u0E1A\u0E2A\u0E38\u0E48\u0E21\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E43\u0E2B\u0E49\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E1B\u0E49\u0E2D\u0E07\u0E01\u0E31\u0E19\u0E44\u0E21\u0E48\u0E43\u0E2B\u0E49\u0E04\u0E19\u0E2D\u0E37\u0E48\u0E19\u0E40\u0E23\u0E35\u0E22\u0E01\u0E43\u0E0A\u0E49 Web App \u0E02\u0E2D\u0E07\u0E04\u0E38\u0E13 (\u0E15\u0E49\u0E2D\u0E07\u0E15\u0E23\u0E07\u0E01\u0E31\u0E1A SECRET_PASSKEY \u0E43\u0E19\u0E2A\u0E04\u0E23\u0E34\u0E1B\u0E15\u0E4C)").addText(
-        (text) => text.setValue(this.plugin.settings.appsScriptPasskey).onChange(async (value) => {
-          this.plugin.settings.appsScriptPasskey = value.trim();
-          await this.plugin.saveSettings();
-        })
-      );
-    } else {
-      const guideCard = containerEl.createDiv({ cls: "gdrive-help-card" });
-      guideCard.innerHTML = `<b>\u0E42\u0E2B\u0E21\u0E14 OAuth 2.0:</b> \u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E1C\u0E39\u0E49\u0E17\u0E35\u0E48\u0E21\u0E35 OAuth Client ID \u0E1B\u0E23\u0E30\u0E40\u0E20\u0E17 Desktop app (\u0E43\u0E0A\u0E49 Redirect URI <code>${LOOPBACK_REDIRECT_URI}</code>)`;
-      new import_obsidian3.Setting(containerEl).setName("Google OAuth Client ID").setDesc("\u0E23\u0E39\u0E1B\u0E41\u0E1A\u0E1A\u0E40\u0E0A\u0E48\u0E19 123456789-xxxx.apps.googleusercontent.com").addText(
-        (text) => text.setPlaceholder("\u0E27\u0E32\u0E07 Client ID \u0E17\u0E35\u0E48\u0E19\u0E35\u0E48...").setValue(this.plugin.settings.clientId).onChange(async (value) => {
-          this.plugin.settings.clientId = value.trim();
-          await this.plugin.saveSettings();
-        })
-      );
-      new import_obsidian3.Setting(containerEl).setName("Google OAuth Client Secret").setDesc("\u0E23\u0E39\u0E1B\u0E41\u0E1A\u0E1A\u0E40\u0E0A\u0E48\u0E19 GOCSPX-xxxxxxxxxxxxxxxx").addText((text) => {
-        text.inputEl.type = "password";
-        text.setPlaceholder("\u0E27\u0E32\u0E07 Client Secret \u0E17\u0E35\u0E48\u0E19\u0E35\u0E48...").setValue(this.plugin.settings.clientSecret).onChange(async (value) => {
-          this.plugin.settings.clientSecret = value.trim();
-          await this.plugin.saveSettings();
-        });
-      });
-      new import_obsidian3.Setting(containerEl).setName("\u0E40\u0E02\u0E49\u0E32\u0E2A\u0E39\u0E48\u0E23\u0E30\u0E1A\u0E1A\u0E14\u0E49\u0E27\u0E22 OAuth 2.0").addButton(
-        (btn) => btn.setButtonText(isConnected ? "\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E43\u0E2B\u0E21\u0E48 (Re-login)" : "\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D Google Drive").setCta().onClick(async () => {
-          if (!this.plugin.settings.clientId || !this.plugin.settings.clientSecret) {
-            new import_obsidian3.Notice("\u0E01\u0E23\u0E38\u0E13\u0E32\u0E01\u0E23\u0E2D\u0E01 Client ID \u0E41\u0E25\u0E30 Client Secret \u0E01\u0E48\u0E2D\u0E19\u0E01\u0E14\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E04\u0E23\u0E31\u0E1A");
-            return;
-          }
-          let modalRef = null;
-          const { authUrl, verifier } = await startDesktopLoopbackAuth(
-            this.plugin.settings,
-            () => this.plugin.saveSettings(),
-            () => {
-              if (modalRef) modalRef.close();
-              this.display();
-            }
-          );
-          modalRef = new ManualAuthCodeModal(this.app, this.plugin, authUrl, verifier, () => {
-            this.display();
-          });
-          modalRef.open();
-        })
-      );
-    }
-    new import_obsidian3.Setting(containerEl).setName("\u0E41\u0E0A\u0E23\u0E4C\u0E01\u0E32\u0E23\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E43\u0E2B\u0E49\u0E04\u0E23\u0E1A\u0E17\u0E38\u0E01 Vault / \u0E21\u0E37\u0E2D\u0E16\u0E37\u0E2D").setDesc("\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E40\u0E2A\u0E23\u0E47\u0E08\u0E41\u0E04\u0E48 Vault \u0E40\u0E14\u0E35\u0E22\u0E27 \u0E41\u0E25\u0E49\u0E27\u0E01\u0E14\u0E1B\u0E38\u0E48\u0E21\u0E19\u0E35\u0E49\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E2A\u0E48\u0E07\u0E15\u0E48\u0E2D\u0E01\u0E32\u0E23\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E44\u0E1B\u0E22\u0E31\u0E07\u0E17\u0E31\u0E49\u0E07 7 Vault \u0E43\u0E19\u0E04\u0E2D\u0E21 \u0E2B\u0E23\u0E37\u0E2D\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E44\u0E1B\u0E43\u0E2A\u0E48\u0E21\u0E37\u0E2D\u0E16\u0E37\u0E2D\u0E44\u0E14\u0E49\u0E17\u0E31\u0E19\u0E17\u0E35").addButton(
-      (btn) => btn.setButtonText("\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E1B\u0E25\u0E31\u0E4A\u0E01\u0E2D\u0E34\u0E19 & \u0E1A\u0E31\u0E0D\u0E0A\u0E35\u0E44\u0E1B\u0E17\u0E38\u0E01 Vault \u0E43\u0E19\u0E04\u0E2D\u0E21\u0E19\u0E35\u0E49").setCta().onClick(async () => {
-        await this.plugin.propagateToAllDesktopVaults();
-      })
-    ).addButton(
-      (btn) => btn.setButtonText("\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01 Auth Bundle (\u0E44\u0E1B\u0E43\u0E2A\u0E48\u0E21\u0E37\u0E2D\u0E16\u0E37\u0E2D)").onClick(async () => {
-        if (!hasAuthCredentials(this.plugin.settings)) {
-          new import_obsidian3.Notice("\u0E01\u0E23\u0E38\u0E13\u0E32\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E41\u0E25\u0E30\u0E17\u0E14\u0E2A\u0E2D\u0E1A\u0E01\u0E32\u0E23\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D Google Drive \u0E43\u0E2B\u0E49\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08\u0E01\u0E48\u0E2D\u0E19\u0E04\u0E23\u0E31\u0E1A");
-          return;
-        }
-        const bundle = exportAuthBundle(this.plugin.settings);
-        await navigator.clipboard.writeText(bundle);
-        new import_obsidian3.Notice("\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01 Auth Bundle \u0E25\u0E07 Clipboard \u0E41\u0E25\u0E49\u0E27! \u0E19\u0E33\u0E44\u0E1B\u0E01\u0E14 '\u0E19\u0E33\u0E40\u0E02\u0E49\u0E32 Auth Bundle' \u0E1A\u0E19\u0E21\u0E37\u0E2D\u0E16\u0E37\u0E2D\u0E44\u0E14\u0E49\u0E40\u0E25\u0E22");
-      })
-    ).addButton(
-      (btn) => btn.setButtonText("\u0E19\u0E33\u0E40\u0E02\u0E49\u0E32 Auth Bundle").onClick(() => {
-        new ImportAuthBundleModal(this.app, this.plugin, () => this.display()).open();
-      })
-    );
-    containerEl.createEl("h3", { text: "2. \u0E42\u0E1F\u0E25\u0E40\u0E14\u0E2D\u0E23\u0E4C\u0E1B\u0E25\u0E32\u0E22\u0E17\u0E32\u0E07\u0E1A\u0E19 Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27" });
-    const currentVaultName = this.app.vault.getName();
-    const effectiveVaultFolder = this.plugin.settings.vaultFolderName || currentVaultName;
-    new import_obsidian3.Setting(containerEl).setName("\u0E42\u0E1F\u0E25\u0E40\u0E14\u0E2D\u0E23\u0E4C\u0E2B\u0E25\u0E31\u0E01\u0E1A\u0E19 Google Drive (Root Folder)").setDesc(`\u0E44\u0E1F\u0E25\u0E4C\u0E02\u0E2D\u0E07 Vault \u0E19\u0E35\u0E49\u0E08\u0E30\u0E16\u0E39\u0E01\u0E40\u0E01\u0E47\u0E1A\u0E44\u0E27\u0E49\u0E43\u0E19 Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E17\u0E35\u0E48: My Drive/${this.plugin.settings.remoteRootFolder}/${effectiveVaultFolder}`).addText(
-      (text) => text.setPlaceholder("ObsidianVaults").setValue(this.plugin.settings.remoteRootFolder).onChange(async (value) => {
-        this.plugin.settings.remoteRootFolder = value.trim() || "ObsidianVaults";
-        await this.plugin.saveSettings();
-      })
-    );
-    new import_obsidian3.Setting(containerEl).setName("\u0E0A\u0E37\u0E48\u0E2D\u0E42\u0E1F\u0E25\u0E40\u0E14\u0E2D\u0E23\u0E4C\u0E02\u0E2D\u0E07 Vault \u0E19\u0E35\u0E49\u0E1A\u0E19 Drive").setDesc(`\u0E40\u0E27\u0E49\u0E19\u0E27\u0E48\u0E32\u0E07\u0E44\u0E27\u0E49\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E43\u0E0A\u0E49\u0E0A\u0E37\u0E48\u0E2D Vault \u0E1B\u0E31\u0E08\u0E08\u0E38\u0E1A\u0E31\u0E19\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34 ("${currentVaultName}") \u0E41\u0E22\u0E01\u0E44\u0E21\u0E48\u0E1B\u0E19\u0E01\u0E31\u0E1A Vault \u0E2D\u0E37\u0E48\u0E19`).addText(
-      (text) => text.setPlaceholder(currentVaultName).setValue(this.plugin.settings.vaultFolderName).onChange(async (value) => {
-        this.plugin.settings.vaultFolderName = value.trim();
-        await this.plugin.saveSettings();
-      })
-    );
-    containerEl.createEl("h3", { text: "3. \u0E23\u0E39\u0E1B\u0E41\u0E1A\u0E1A\u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C 2 \u0E17\u0E32\u0E07 & \u0E01\u0E32\u0E23\u0E41\u0E08\u0E49\u0E07\u0E40\u0E15\u0E37\u0E2D\u0E19 (Sync & Notifications)" });
-    new import_obsidian3.Setting(containerEl).setName("\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E44\u0E1F\u0E25\u0E4C\u0E16\u0E39\u0E01\u0E41\u0E01\u0E49\u0E0A\u0E19\u0E01\u0E31\u0E19\u0E17\u0E31\u0E49\u0E07 2 \u0E1D\u0E31\u0E48\u0E07 (Conflict Resolution)").setDesc("\u0E01\u0E33\u0E2B\u0E19\u0E14\u0E27\u0E34\u0E18\u0E35\u0E08\u0E31\u0E14\u0E01\u0E32\u0E23\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E44\u0E1F\u0E25\u0E4C\u0E40\u0E14\u0E35\u0E22\u0E27\u0E01\u0E31\u0E19\u0E16\u0E39\u0E01\u0E41\u0E01\u0E49\u0E44\u0E02\u0E17\u0E31\u0E49\u0E07\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E41\u0E25\u0E30\u0E1A\u0E19 Google Drive \u0E1E\u0E23\u0E49\u0E2D\u0E21\u0E01\u0E31\u0E19").addDropdown(
-      (drop) => drop.addOption("keep-both", "\u0E40\u0E01\u0E47\u0E1A\u0E44\u0E27\u0E49\u0E17\u0E31\u0E49\u0E07\u0E04\u0E39\u0E48 \u2014 \u0E2A\u0E23\u0E49\u0E32\u0E07\u0E44\u0E1F\u0E25\u0E4C .conflict \u0E41\u0E22\u0E01\u0E44\u0E27\u0E49 (\u0E1B\u0E25\u0E2D\u0E14\u0E20\u0E31\u0E22\u0E17\u0E35\u0E48\u0E2A\u0E38\u0E14 \u0E41\u0E19\u0E30\u0E19\u0E33)").addOption("prefer-newer", "\u0E22\u0E36\u0E14\u0E44\u0E1F\u0E25\u0E4C\u0E17\u0E35\u0E48\u0E21\u0E35\u0E40\u0E27\u0E25\u0E32\u0E41\u0E01\u0E49\u0E44\u0E02\u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14 (Newer Wins)").addOption("prefer-local", "\u0E22\u0E36\u0E14\u0E44\u0E1F\u0E25\u0E4C\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E40\u0E1B\u0E47\u0E19\u0E2B\u0E25\u0E31\u0E01\u0E40\u0E2A\u0E21\u0E2D (Local Wins)").addOption("prefer-remote", "\u0E22\u0E36\u0E14\u0E44\u0E1F\u0E25\u0E4C\u0E1A\u0E19 Google Drive \u0E40\u0E1B\u0E47\u0E19\u0E2B\u0E25\u0E31\u0E01\u0E40\u0E2A\u0E21\u0E2D (Remote Wins)").setValue(this.plugin.settings.conflictStrategy).onChange(async (value) => {
-        this.plugin.settings.conflictStrategy = value;
-        await this.plugin.saveSettings();
-      })
-    );
-    new import_obsidian3.Setting(containerEl).setName("\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E01\u0E32\u0E23\u0E25\u0E1A\u0E44\u0E1F\u0E25\u0E4C (Sync Deletions)").setDesc("\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E25\u0E1A\u0E44\u0E1F\u0E25\u0E4C\u0E43\u0E19\u0E1D\u0E31\u0E48\u0E07\u0E2B\u0E19\u0E36\u0E48\u0E07 \u0E43\u0E2B\u0E49\u0E22\u0E49\u0E32\u0E22\u0E44\u0E1F\u0E25\u0E4C\u0E2D\u0E35\u0E01\u0E1D\u0E31\u0E48\u0E07\u0E25\u0E07\u0E16\u0E31\u0E07\u0E02\u0E22\u0E30 (Trash) \u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34 (\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E01\u0E39\u0E49\u0E04\u0E37\u0E19\u0E08\u0E32\u0E01\u0E16\u0E31\u0E07\u0E02\u0E22\u0E30\u0E44\u0E14\u0E49)").addToggle(
-      (toggle) => toggle.setValue(this.plugin.settings.syncDeletions).onChange(async (value) => {
-        this.plugin.settings.syncDeletions = value;
-        await this.plugin.saveSettings();
-      })
-    );
-    new import_obsidian3.Setting(containerEl).setName("\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34\u0E15\u0E32\u0E21\u0E0A\u0E48\u0E27\u0E07\u0E40\u0E27\u0E25\u0E32 (Auto-Sync Interval)").setDesc("\u0E15\u0E31\u0E49\u0E07\u0E40\u0E27\u0E25\u0E32\u0E43\u0E2B\u0E49\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34\u0E40\u0E1A\u0E37\u0E49\u0E2D\u0E07\u0E2B\u0E25\u0E31\u0E07 (0 = \u0E1B\u0E34\u0E14\u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E15\u0E32\u0E21\u0E40\u0E27\u0E25\u0E32)").addDropdown(
-      (drop) => drop.addOption("0", "\u0E1B\u0E34\u0E14 (\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E01\u0E14\u0E1B\u0E38\u0E48\u0E21\u0E2B\u0E23\u0E37\u0E2D\u0E43\u0E0A\u0E49\u0E04\u0E33\u0E2A\u0E31\u0E48\u0E07)").addOption("5", "\u0E17\u0E38\u0E01 5 \u0E19\u0E32\u0E17\u0E35").addOption("10", "\u0E17\u0E38\u0E01 10 \u0E19\u0E32\u0E17\u0E35").addOption("15", "\u0E17\u0E38\u0E01 15 \u0E19\u0E32\u0E17\u0E35").addOption("30", "\u0E17\u0E38\u0E01 30 \u0E19\u0E32\u0E17\u0E35").addOption("60", "\u0E17\u0E38\u0E01 1 \u0E0A\u0E31\u0E48\u0E27\u0E42\u0E21\u0E07").setValue(String(this.plugin.settings.autoSyncIntervalMinutes)).onChange(async (value) => {
-        this.plugin.settings.autoSyncIntervalMinutes = Number(value);
-        await this.plugin.saveSettings();
-        this.plugin.configureAutoSyncTimer();
-      })
-    );
-    new import_obsidian3.Setting(containerEl).setName("\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E40\u0E1B\u0E34\u0E14 Obsidian (Sync on Startup)").setDesc("\u0E23\u0E31\u0E19 Two-Way Sync \u0E17\u0E31\u0E19\u0E17\u0E35\u0E2B\u0E25\u0E31\u0E07\u0E40\u0E1B\u0E34\u0E14\u0E42\u0E1B\u0E23\u0E41\u0E01\u0E23\u0E21 Obsidian 3 \u0E27\u0E34\u0E19\u0E32\u0E17\u0E35").addToggle(
-      (toggle) => toggle.setValue(this.plugin.settings.syncOnStartup).onChange(async (value) => {
-        this.plugin.settings.syncOnStartup = value;
-        await this.plugin.saveSettings();
-      })
-    );
-    new import_obsidian3.Setting(containerEl).setName("\u0E41\u0E08\u0E49\u0E07\u0E40\u0E15\u0E37\u0E2D\u0E19\u0E40\u0E21\u0E37\u0E48\u0E2D Auto-Sync \u0E17\u0E33\u0E07\u0E32\u0E19\u0E40\u0E2A\u0E23\u0E47\u0E08 (Notify on Auto-Sync)").setDesc("\u0E40\u0E14\u0E49\u0E07\u0E41\u0E08\u0E49\u0E07\u0E40\u0E15\u0E37\u0E2D\u0E19\u0E2A\u0E23\u0E38\u0E1B\u0E1C\u0E25\u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E17\u0E38\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E23\u0E30\u0E1A\u0E1A\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34\u0E17\u0E33\u0E07\u0E32\u0E19\u0E40\u0E2A\u0E23\u0E47\u0E08\u0E2A\u0E34\u0E49\u0E19").addToggle(
-      (toggle) => toggle.setValue(this.plugin.settings.notifyOnAutoSync).onChange(async (value) => {
-        this.plugin.settings.notifyOnAutoSync = value;
-        await this.plugin.saveSettings();
-      })
-    );
-    new import_obsidian3.Setting(containerEl).setName("\u0E41\u0E2A\u0E14\u0E07\u0E2B\u0E25\u0E2D\u0E14\u0E04\u0E27\u0E32\u0E21\u0E04\u0E37\u0E1A\u0E2B\u0E19\u0E49\u0E32\u0E21\u0E38\u0E21\u0E08\u0E2D\u0E02\u0E13\u0E30\u0E0B\u0E34\u0E07\u0E01\u0E4C (Live Progress Bar Notice)").setDesc("\u0E41\u0E2A\u0E14\u0E07\u0E2B\u0E25\u0E2D\u0E14\u0E40\u0E1B\u0E2D\u0E23\u0E4C\u0E40\u0E0B\u0E47\u0E19\u0E15\u0E4C\u0E41\u0E25\u0E30\u0E0A\u0E37\u0E48\u0E2D\u0E44\u0E1F\u0E25\u0E4C\u0E17\u0E35\u0E48\u0E01\u0E33\u0E25\u0E31\u0E07\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E17\u0E35\u0E48\u0E21\u0E38\u0E21\u0E08\u0E2D\u0E41\u0E1A\u0E1A\u0E40\u0E23\u0E35\u0E22\u0E25\u0E44\u0E17\u0E21\u0E4C\u0E17\u0E31\u0E49\u0E07\u0E15\u0E2D\u0E19\u0E01\u0E14\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E40\u0E2D\u0E07\u0E41\u0E25\u0E30 Auto-Sync").addToggle(
-      (toggle) => toggle.setValue(this.plugin.settings.showLiveProgressNotice).onChange(async (value) => {
-        this.plugin.settings.showLiveProgressNotice = value;
-        await this.plugin.saveSettings();
-      })
-    );
-    new import_obsidian3.Setting(containerEl).setName("\u0E23\u0E32\u0E22\u0E01\u0E32\u0E23\u0E44\u0E1F\u0E25\u0E4C/\u0E42\u0E1F\u0E25\u0E40\u0E14\u0E2D\u0E23\u0E4C\u0E17\u0E35\u0E48\u0E22\u0E01\u0E40\u0E27\u0E49\u0E19\u0E44\u0E21\u0E48\u0E0B\u0E34\u0E07\u0E01\u0E4C (Ignore Patterns)").setDesc("\u0E43\u0E2A\u0E48 1 \u0E23\u0E39\u0E1B\u0E41\u0E1A\u0E1A\u0E15\u0E48\u0E2D\u0E1A\u0E23\u0E23\u0E17\u0E31\u0E14 \u0E23\u0E2D\u0E07\u0E23\u0E31\u0E1A Glob \u0E40\u0E0A\u0E48\u0E19 .git/**, .trash/**, node_modules/**").addTextArea((area) => {
-      area.inputEl.rows = 6;
-      area.inputEl.style.width = "100%";
-      area.inputEl.style.fontFamily = "var(--font-monospace)";
-      area.setValue(this.plugin.settings.ignorePatterns.join("\n")).onChange(async (value) => {
-        this.plugin.settings.ignorePatterns = value.split("\n").map((s) => s.trim()).filter((s) => s.length > 0);
-        await this.plugin.saveSettings();
-      });
-    });
-    new import_obsidian3.Setting(containerEl).setName("\u0E23\u0E35\u0E40\u0E0B\u0E47\u0E15\u0E1B\u0E23\u0E30\u0E27\u0E31\u0E15\u0E34\u0E2A\u0E16\u0E32\u0E19\u0E30\u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C (Reset Sync State Cache)").setDesc("\u0E25\u0E49\u0E32\u0E07\u0E41\u0E04\u0E0A\u0E01\u0E32\u0E23\u0E40\u0E1B\u0E23\u0E35\u0E22\u0E1A\u0E40\u0E17\u0E35\u0E22\u0E1A\u0E44\u0E1F\u0E25\u0E4C (\u0E44\u0E1F\u0E25\u0E4C\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E41\u0E25\u0E30\u0E1A\u0E19 Drive \u0E08\u0E30\u0E44\u0E21\u0E48\u0E16\u0E39\u0E01\u0E25\u0E1A \u0E41\u0E15\u0E48\u0E23\u0E2D\u0E1A\u0E16\u0E31\u0E14\u0E44\u0E1B\u0E08\u0E30\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A\u0E44\u0E1F\u0E25\u0E4C\u0E43\u0E2B\u0E21\u0E48\u0E17\u0E31\u0E49\u0E07\u0E2B\u0E21\u0E14)").addButton(
-      (btn) => btn.setButtonText("\u0E25\u0E49\u0E32\u0E07 Sync State Cache").setWarning().onClick(async () => {
-        this.plugin.settings.syncState = {};
-        this.plugin.settings.rootFolderIdCache = "";
-        await this.plugin.saveSettings();
-        new import_obsidian3.Notice("\u0E25\u0E49\u0E32\u0E07\u0E1B\u0E23\u0E30\u0E27\u0E31\u0E15\u0E34 Sync State \u0E40\u0E23\u0E35\u0E22\u0E1A\u0E23\u0E49\u0E2D\u0E22\u0E41\u0E25\u0E49\u0E27");
-        this.display();
-      })
-    );
-    if (this.plugin.lastSyncLogs.length > 0) {
-      containerEl.createEl("h3", { text: "4. \u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14 (Latest Sync Log)" });
-      const logBox = containerEl.createDiv({ cls: "gdrive-log-box" });
-      logBox.textContent = this.plugin.lastSyncLogs.join("\n");
-    }
-  }
-};
+var import_obsidian4 = require("obsidian");
 
 // src/syncEngine.ts
-var import_obsidian4 = require("obsidian");
+var import_obsidian3 = require("obsidian");
 
 // src/md5.ts
 var K = new Uint32Array([
@@ -1264,6 +921,16 @@ function md5ArrayBuffer(buffer) {
 }
 
 // src/syncEngine.ts
+function detectDefaultDeviceName() {
+  if (import_obsidian3.Platform.isDesktopApp) {
+    if (import_obsidian3.Platform.isWin) return "Desktop (Windows)";
+    if (import_obsidian3.Platform.isMacOS) return "Desktop (macOS)";
+    return "Desktop (Linux)";
+  }
+  if (import_obsidian3.Platform.isIosApp) return "Mobile (iOS / iPad)";
+  if (import_obsidian3.Platform.isAndroidApp) return "Mobile (Android)";
+  return "Mobile Device";
+}
 function globToRegExp(glob) {
   const normalized = glob.trim().replace(/\\/g, "/");
   let regexStr = "^";
@@ -1325,10 +992,13 @@ var SyncEngine = class {
   }
   isIgnored(relativePath, matchers) {
     const clean = relativePath.replace(/\\/g, "/");
+    if (clean === SHARED_HISTORY_FILENAME || clean.endsWith(`/${SHARED_HISTORY_FILENAME}`)) {
+      return true;
+    }
     return matchers.some((rx) => rx.test(clean));
   }
   async ensureLocalParentFolder(relativePath) {
-    const norm = (0, import_obsidian4.normalizePath)(relativePath);
+    const norm = (0, import_obsidian3.normalizePath)(relativePath);
     const lastSlash = norm.lastIndexOf("/");
     if (lastSlash <= 0) return;
     const folderPath = norm.slice(0, lastSlash);
@@ -1352,6 +1022,67 @@ var SyncEngine = class {
     const buf = await this.app.vault.readBinary(file);
     return md5ArrayBuffer(buf);
   }
+  async fetchLatestSharedHistory() {
+    const settings = this.getSettings();
+    const vaultName = (settings.vaultFolderName || this.app.vault.getName()).trim();
+    const vaultRootId = settings.rootFolderIdCache || await this.drive.ensureVaultRootFolder(settings.remoteRootFolder, vaultName);
+    settings.rootFolderIdCache = vaultRootId;
+    const { fileId, metadata } = await this.drive.readSharedHistory(vaultRootId);
+    if (fileId) {
+      settings.sharedHistoryFileId = fileId;
+    }
+    if (metadata) {
+      settings.sharedMetadata = metadata;
+      await this.saveSettings();
+    }
+    return metadata;
+  }
+  async recordSharedSyncHistory(vaultRootId, vaultName, summary, timestamp) {
+    const settings = this.getSettings();
+    const deviceName = (settings.deviceName || detectDefaultDeviceName()).trim();
+    const platform = import_obsidian3.Platform.isDesktopApp ? "desktop" : "mobile";
+    const status = summary.aborted ? "aborted" : summary.errors.length > 0 ? "error" : "success";
+    try {
+      const { fileId, metadata: existing } = await this.drive.readSharedHistory(vaultRootId);
+      const prevHistory = existing?.history && Array.isArray(existing.history) ? existing.history : [];
+      const entry = {
+        id: `${timestamp}-${Math.random().toString(36).slice(2, 7)}`,
+        timestamp,
+        deviceName,
+        platform,
+        vaultName,
+        uploaded: summary.uploaded,
+        downloaded: summary.downloaded,
+        deletedLocal: summary.deletedLocal,
+        deletedRemote: summary.deletedRemote,
+        conflicts: summary.conflicts,
+        skipped: summary.skipped,
+        status,
+        changedFiles: summary.changedFiles.slice(0, 40)
+      };
+      const newMetadata = {
+        version: 1,
+        vaultName,
+        lastSyncTime: timestamp,
+        lastSyncDevice: deviceName,
+        lastSyncPlatform: platform,
+        lastSyncStatus: status,
+        lastUploaded: summary.uploaded,
+        lastDownloaded: summary.downloaded,
+        lastSkipped: summary.skipped,
+        lastConflicts: summary.conflicts,
+        history: [entry, ...prevHistory].slice(0, 30)
+      };
+      const savedFileId = await this.drive.writeSharedHistory(
+        vaultRootId,
+        newMetadata,
+        fileId || settings.sharedHistoryFileId || void 0
+      );
+      settings.sharedHistoryFileId = savedFileId;
+      settings.sharedMetadata = newMetadata;
+    } catch {
+    }
+  }
   async runTwoWaySync(onProgress) {
     this.abortRequested = false;
     const settings = this.getSettings();
@@ -1363,6 +1094,7 @@ var SyncEngine = class {
       conflicts: 0,
       skipped: 0,
       aborted: false,
+      changedFiles: [],
       errors: [],
       logs: []
     };
@@ -1405,6 +1137,11 @@ var SyncEngine = class {
         );
       }
     );
+    const sharedHistRemote = remoteMap.get(SHARED_HISTORY_FILENAME);
+    if (sharedHistRemote) {
+      settings.sharedHistoryFileId = sharedHistRemote.id;
+      remoteMap.delete(SHARED_HISTORY_FILENAME);
+    }
     log(`\u0E1E\u0E1A\u0E44\u0E1F\u0E25\u0E4C\u0E1A\u0E19 Google Drive \u0E08\u0E33\u0E19\u0E27\u0E19 ${remoteMap.size} \u0E44\u0E1F\u0E25\u0E4C`);
     emit("scan-local", 15, 100, "", "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E2A\u0E41\u0E01\u0E19\u0E44\u0E1F\u0E25\u0E4C\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07...");
     const allVaultFiles = this.app.vault.getFiles();
@@ -1431,6 +1168,27 @@ var SyncEngine = class {
     const total = sortedPaths.length;
     let processed = 0;
     let changesSinceCheckpoint = 0;
+    let consecutiveErrors = 0;
+    const withRetry = async (fn, label) => {
+      let lastErr;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          return await fn();
+        } catch (err) {
+          lastErr = err;
+          if (this.abortRequested || attempt === 3) break;
+          emit(
+            "syncing",
+            processed,
+            total,
+            `\u{1F504} \u0E40\u0E19\u0E47\u0E15\u0E2A\u0E30\u0E14\u0E38\u0E14 \u0E01\u0E33\u0E25\u0E31\u0E07\u0E25\u0E2D\u0E07\u0E43\u0E2B\u0E21\u0E48\u0E04\u0E23\u0E31\u0E49\u0E07\u0E17\u0E35\u0E48 ${attempt}/2: ${label}`,
+            `\u0E01\u0E33\u0E25\u0E31\u0E07\u0E25\u0E2D\u0E07\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E43\u0E2B\u0E21\u0E48 (${processed}/${total})`
+          );
+          await new Promise((r) => setTimeout(r, attempt * 1500));
+        }
+      }
+      throw lastErr;
+    };
     for (const path of sortedPaths) {
       if (this.abortRequested) {
         summary.aborted = true;
@@ -1441,13 +1199,7 @@ var SyncEngine = class {
       const localFile = localMap.get(path);
       const remoteEntry = remoteMap.get(path);
       const stateRecord = settings.syncState[path];
-      emit(
-        "syncing",
-        processed,
-        total,
-        path,
-        `\u0E01\u0E33\u0E25\u0E31\u0E07\u0E0B\u0E34\u0E07\u0E01\u0E4C (${processed}/${total})`
-      );
+      emit("syncing", processed, total, path, `\u0E01\u0E33\u0E25\u0E31\u0E07\u0E0B\u0E34\u0E07\u0E01\u0E4C (${processed}/${total})`);
       try {
         if (localFile && remoteEntry) {
           const localMd5 = await this.getLocalMd5(localFile, stateRecord);
@@ -1459,6 +1211,7 @@ var SyncEngine = class {
               remoteMtime: remoteEntry.mtime
             };
             summary.skipped++;
+            consecutiveErrors = 0;
             continue;
           }
           const localChanged = !stateRecord || localMd5 !== stateRecord.md5;
@@ -1466,7 +1219,10 @@ var SyncEngine = class {
           if (localChanged && !remoteChanged) {
             emit("syncing", processed, total, `\u2B06\uFE0F \u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14: ${path}`, `\u0E01\u0E33\u0E25\u0E31\u0E07\u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14 (${processed}/${total})`);
             const content = await this.app.vault.readBinary(localFile);
-            const up = await this.drive.uploadFile(vaultRootId, path, content, remoteEntry.id);
+            const up = await withRetry(
+              () => this.drive.uploadFile(vaultRootId, path, content, remoteEntry.id),
+              path
+            );
             settings.syncState[path] = {
               fileId: up.id,
               md5: up.md5 || localMd5,
@@ -1474,13 +1230,14 @@ var SyncEngine = class {
               remoteMtime: up.mtime
             };
             summary.uploaded++;
+            summary.changedFiles.push(`\u2B06\uFE0F ${path}`);
             changesSinceCheckpoint++;
             log(`\u2B06\uFE0F \u0E2D\u0E31\u0E1B\u0E40\u0E14\u0E15\u0E02\u0E36\u0E49\u0E19 Drive: ${path}`);
           } else if (!localChanged && remoteChanged) {
             emit("syncing", processed, total, `\u2B07\uFE0F \u0E14\u0E32\u0E27\u0E19\u0E4C\u0E42\u0E2B\u0E25\u0E14: ${path}`, `\u0E01\u0E33\u0E25\u0E31\u0E07\u0E14\u0E32\u0E27\u0E19\u0E4C\u0E42\u0E2B\u0E25\u0E14 (${processed}/${total})`);
-            const buf = await this.drive.downloadFile(remoteEntry.id);
+            const buf = await withRetry(() => this.drive.downloadFile(remoteEntry.id), path);
             await this.app.vault.modifyBinary(localFile, buf);
-            const updatedStat = await this.app.vault.adapter.stat((0, import_obsidian4.normalizePath)(path));
+            const updatedStat = await this.app.vault.adapter.stat((0, import_obsidian3.normalizePath)(path));
             settings.syncState[path] = {
               fileId: remoteEntry.id,
               md5: remoteEntry.md5,
@@ -1488,20 +1245,25 @@ var SyncEngine = class {
               remoteMtime: remoteEntry.mtime
             };
             summary.downloaded++;
+            summary.changedFiles.push(`\u2B07\uFE0F ${path}`);
             changesSinceCheckpoint++;
             log(`\u2B07\uFE0F \u0E14\u0E32\u0E27\u0E19\u0E4C\u0E42\u0E2B\u0E25\u0E14\u0E2D\u0E31\u0E1B\u0E40\u0E14\u0E15\u0E25\u0E07\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07: ${path}`);
           } else {
             emit("syncing", processed, total, `\u26A0\uFE0F \u0E41\u0E01\u0E49\u0E0A\u0E19\u0E01\u0E31\u0E19: ${path}`, `\u0E01\u0E33\u0E25\u0E31\u0E07\u0E08\u0E31\u0E14\u0E01\u0E32\u0E23 Conflict (${processed}/${total})`);
-            await this.resolveConflict(
-              vaultRootId,
-              path,
-              localFile,
-              localMd5,
-              remoteEntry,
-              settings,
-              summary,
-              log
+            await withRetry(
+              () => this.resolveConflict(
+                vaultRootId,
+                path,
+                localFile,
+                localMd5,
+                remoteEntry,
+                settings,
+                summary,
+                log
+              ),
+              path
             );
+            summary.changedFiles.push(`\u26A0\uFE0F ${path}`);
             changesSinceCheckpoint++;
           }
         } else if (localFile && !remoteEntry) {
@@ -1510,12 +1272,13 @@ var SyncEngine = class {
             await this.app.vault.trash(localFile, true);
             delete settings.syncState[path];
             summary.deletedLocal++;
+            summary.changedFiles.push(`\u{1F5D1}\uFE0F(\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07) ${path}`);
             changesSinceCheckpoint++;
             log(`\u{1F5D1}\uFE0F \u0E22\u0E49\u0E32\u0E22\u0E25\u0E07\u0E16\u0E31\u0E07\u0E02\u0E22\u0E30\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07 (\u0E16\u0E39\u0E01\u0E25\u0E1A\u0E1A\u0E19 Drive): ${path}`);
           } else {
             emit("syncing", processed, total, `\u2B06\uFE0F \u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14\u0E43\u0E2B\u0E21\u0E48: ${path}`, `\u0E01\u0E33\u0E25\u0E31\u0E07\u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14 (${processed}/${total})`);
             const content = await this.app.vault.readBinary(localFile);
-            const up = await this.drive.uploadFile(vaultRootId, path, content);
+            const up = await withRetry(() => this.drive.uploadFile(vaultRootId, path, content), path);
             settings.syncState[path] = {
               fileId: up.id,
               md5: up.md5 || localMd5,
@@ -1523,21 +1286,23 @@ var SyncEngine = class {
               remoteMtime: up.mtime
             };
             summary.uploaded++;
+            summary.changedFiles.push(`\u2B06\uFE0F ${path}`);
             changesSinceCheckpoint++;
             log(`\u2B06\uFE0F \u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14\u0E44\u0E1F\u0E25\u0E4C\u0E43\u0E2B\u0E21\u0E48\u0E02\u0E36\u0E49\u0E19 Drive: ${path}`);
           }
         } else if (!localFile && remoteEntry) {
           if (stateRecord && remoteEntry.md5 === stateRecord.md5 && settings.syncDeletions) {
-            await this.drive.trashFile(remoteEntry.id);
+            await withRetry(() => this.drive.trashFile(remoteEntry.id), path);
             delete settings.syncState[path];
             summary.deletedRemote++;
+            summary.changedFiles.push(`\u{1F5D1}\uFE0F(Drive) ${path}`);
             changesSinceCheckpoint++;
             log(`\u{1F5D1}\uFE0F \u0E22\u0E49\u0E32\u0E22\u0E44\u0E1F\u0E25\u0E4C\u0E1A\u0E19 Drive \u0E25\u0E07\u0E16\u0E31\u0E07\u0E02\u0E22\u0E30 (\u0E16\u0E39\u0E01\u0E25\u0E1A\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07): ${path}`);
           } else {
             emit("syncing", processed, total, `\u2B07\uFE0F \u0E14\u0E32\u0E27\u0E19\u0E4C\u0E42\u0E2B\u0E25\u0E14\u0E43\u0E2B\u0E21\u0E48: ${path}`, `\u0E01\u0E33\u0E25\u0E31\u0E07\u0E14\u0E32\u0E27\u0E19\u0E4C\u0E42\u0E2B\u0E25\u0E14 (${processed}/${total})`);
-            const buf = await this.drive.downloadFile(remoteEntry.id);
+            const buf = await withRetry(() => this.drive.downloadFile(remoteEntry.id), path);
             await this.ensureLocalParentFolder(path);
-            const normPath = (0, import_obsidian4.normalizePath)(path);
+            const normPath = (0, import_obsidian3.normalizePath)(path);
             await this.app.vault.adapter.writeBinary(normPath, buf);
             const stat = await this.app.vault.adapter.stat(normPath);
             settings.syncState[path] = {
@@ -1547,23 +1312,44 @@ var SyncEngine = class {
               remoteMtime: remoteEntry.mtime
             };
             summary.downloaded++;
+            summary.changedFiles.push(`\u2B07\uFE0F ${path}`);
             changesSinceCheckpoint++;
             log(`\u2B07\uFE0F \u0E14\u0E32\u0E27\u0E19\u0E4C\u0E42\u0E2B\u0E25\u0E14\u0E44\u0E1F\u0E25\u0E4C\u0E43\u0E2B\u0E21\u0E48\u0E08\u0E32\u0E01 Drive: ${path}`);
           }
         } else {
           delete settings.syncState[path];
         }
+        consecutiveErrors = 0;
         if (changesSinceCheckpoint >= 5) {
           await this.saveSettings();
           changesSinceCheckpoint = 0;
         }
       } catch (err) {
+        consecutiveErrors++;
         const errMsg = `${path}: ${err?.message || err}`;
         summary.errors.push(errMsg);
         log(`\u274C \u0E02\u0E49\u0E2D\u0E1C\u0E34\u0E14\u0E1E\u0E25\u0E32\u0E14\u0E17\u0E35\u0E48 ${errMsg}`);
+        await this.saveSettings();
+        changesSinceCheckpoint = 0;
+        if (consecutiveErrors >= 3) {
+          summary.aborted = true;
+          log(
+            `\u26A0\uFE0F \u0E2D\u0E34\u0E19\u0E40\u0E17\u0E2D\u0E23\u0E4C\u0E40\u0E19\u0E47\u0E15\u0E2D\u0E32\u0E08\u0E2B\u0E25\u0E38\u0E14\u0E01\u0E32\u0E23\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D (\u0E25\u0E49\u0E21\u0E40\u0E2B\u0E25\u0E27\u0E15\u0E34\u0E14\u0E15\u0E48\u0E2D\u0E01\u0E31\u0E19 3 \u0E44\u0E1F\u0E25\u0E4C) \u2014 \u0E23\u0E30\u0E1A\u0E1A\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E04\u0E27\u0E32\u0E21\u0E04\u0E37\u0E1A\u0E2B\u0E19\u0E49\u0E32\u0E17\u0E35\u0E48\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E40\u0E2A\u0E23\u0E47\u0E08\u0E41\u0E25\u0E49\u0E27\u0E17\u0E31\u0E49\u0E07\u0E2B\u0E21\u0E14\u0E44\u0E27\u0E49\u0E40\u0E23\u0E35\u0E22\u0E1A\u0E23\u0E49\u0E2D\u0E22 \u0E40\u0E21\u0E37\u0E48\u0E2D\u0E40\u0E19\u0E47\u0E15\u0E01\u0E25\u0E31\u0E1A\u0E21\u0E32\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E01\u0E14 Sync \u0E15\u0E48\u0E2D\u0E08\u0E32\u0E01\u0E08\u0E38\u0E14\u0E40\u0E14\u0E34\u0E21\u0E44\u0E14\u0E49\u0E17\u0E31\u0E19\u0E17\u0E35`
+          );
+          break;
+        }
       }
     }
-    settings.lastSyncTime = Date.now();
+    const finishedAt = Date.now();
+    settings.lastSyncTime = finishedAt;
+    emit(
+      "syncing",
+      processed,
+      total,
+      SHARED_HISTORY_FILENAME,
+      "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E1B\u0E23\u0E30\u0E27\u0E31\u0E15\u0E34\u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E23\u0E48\u0E27\u0E21\u0E01\u0E31\u0E19\u0E1A\u0E19 Cloud (Desktop & Mobile)..."
+    );
+    await this.recordSharedSyncHistory(vaultRootId, vaultName, summary, finishedAt);
     await this.saveSettings();
     emit(
       summary.aborted ? "aborted" : "done",
@@ -1599,7 +1385,7 @@ var SyncEngine = class {
     if (strategy === "prefer-remote") {
       const buf = await this.drive.downloadFile(remoteEntry.id);
       await this.app.vault.modifyBinary(localFile, buf);
-      const stat = await this.app.vault.adapter.stat((0, import_obsidian4.normalizePath)(path));
+      const stat = await this.app.vault.adapter.stat((0, import_obsidian3.normalizePath)(path));
       settings.syncState[path] = {
         fileId: remoteEntry.id,
         md5: remoteEntry.md5,
@@ -1614,7 +1400,7 @@ var SyncEngine = class {
     const conflictPath = buildConflictPath(path);
     const remoteBuf = await this.drive.downloadFile(remoteEntry.id);
     await this.ensureLocalParentFolder(conflictPath);
-    const normConflictPath = (0, import_obsidian4.normalizePath)(conflictPath);
+    const normConflictPath = (0, import_obsidian3.normalizePath)(conflictPath);
     await this.app.vault.adapter.writeBinary(normConflictPath, remoteBuf);
     const conflictStat = await this.app.vault.adapter.stat(normConflictPath);
     const conflictUp = await this.drive.uploadFile(vaultRootId, conflictPath, remoteBuf);
@@ -1634,6 +1420,504 @@ var SyncEngine = class {
     };
     summary.conflicts++;
     log(`\u26A0\uFE0F Conflict (\u0E40\u0E01\u0E47\u0E1A\u0E17\u0E31\u0E49\u0E07\u0E04\u0E39\u0E48): \u0E41\u0E22\u0E01\u0E44\u0E1F\u0E25\u0E4C\u0E08\u0E32\u0E01 Drive \u0E40\u0E1B\u0E47\u0E19 ${conflictPath}`);
+  }
+};
+
+// src/settings.ts
+var PersonalScriptGuideModal = class extends import_obsidian4.Modal {
+  constructor(app, code) {
+    super(app);
+    this.code = code;
+  }
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.createEl("h3", { text: "\u0E42\u0E04\u0E49\u0E14\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27 (\u0E44\u0E21\u0E48\u0E15\u0E49\u0E2D\u0E07\u0E43\u0E0A\u0E49 Google Cloud)" });
+    const steps = contentEl.createDiv({ cls: "gdrive-help-card" });
+    steps.innerHTML = `
+      <b>\u0E27\u0E34\u0E18\u0E35\u0E17\u0E33\u0E17\u0E35\u0E25\u0E30\u0E02\u0E31\u0E49\u0E19\u0E15\u0E2D\u0E19 (\u0E17\u0E33\u0E04\u0E23\u0E31\u0E49\u0E07\u0E40\u0E14\u0E35\u0E22\u0E27 \u0E43\u0E0A\u0E49\u0E44\u0E14\u0E49\u0E17\u0E31\u0E49\u0E07\u0E04\u0E2D\u0E21\u0E41\u0E25\u0E30\u0E21\u0E37\u0E2D\u0E16\u0E37\u0E2D):</b>
+      <ol style="margin: 6px 0 0 18px; padding: 0;">
+        <li>\u0E01\u0E14\u0E1B\u0E38\u0E48\u0E21 <b>"\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E42\u0E04\u0E49\u0E14\u0E14\u0E49\u0E32\u0E19\u0E25\u0E48\u0E32\u0E07"</b> \u0E41\u0E25\u0E49\u0E27\u0E40\u0E1B\u0E34\u0E14\u0E40\u0E27\u0E47\u0E1A <a href="https://script.google.com/home" target="_blank">script.google.com</a> (\u0E25\u0E47\u0E2D\u0E01\u0E2D\u0E34\u0E19\u0E14\u0E49\u0E27\u0E22 Gmail \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E02\u0E2D\u0E07\u0E04\u0E38\u0E13)</li>
+        <li>\u0E01\u0E14\u0E1B\u0E38\u0E48\u0E21 <b>"+ \u0E42\u0E04\u0E23\u0E07\u0E01\u0E32\u0E23\u0E43\u0E2B\u0E21\u0E48 (New project)"</b> \u0E21\u0E38\u0E21\u0E0B\u0E49\u0E32\u0E22\u0E1A\u0E19</li>
+        <li>\u0E25\u0E1A\u0E42\u0E04\u0E49\u0E14\u0E40\u0E14\u0E34\u0E21\u0E43\u0E19\u0E2B\u0E19\u0E49\u0E32\u0E08\u0E2D\u0E2D\u0E2D\u0E01\u0E17\u0E31\u0E49\u0E07\u0E2B\u0E21\u0E14 \u0E41\u0E25\u0E49\u0E27\u0E27\u0E32\u0E07\u0E42\u0E04\u0E49\u0E14\u0E17\u0E35\u0E48\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E44\u0E1B\u0E25\u0E07\u0E41\u0E17\u0E19 \u0E08\u0E32\u0E01\u0E19\u0E31\u0E49\u0E19\u0E01\u0E14 <b>Ctrl+S</b> \u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01</li>
+        <li>\u0E01\u0E14\u0E1B\u0E38\u0E48\u0E21\u0E2A\u0E35\u0E19\u0E49\u0E33\u0E40\u0E07\u0E34\u0E19\u0E21\u0E38\u0E21\u0E02\u0E27\u0E32\u0E1A\u0E19 <b>"\u0E01\u0E32\u0E23\u0E17\u0E33\u0E43\u0E2B\u0E49\u0E43\u0E0A\u0E49\u0E07\u0E32\u0E19\u0E44\u0E14\u0E49 (Deploy)"</b> &rarr; \u0E40\u0E25\u0E37\u0E2D\u0E01 <b>"\u0E01\u0E32\u0E23\u0E17\u0E33\u0E43\u0E2B\u0E49\u0E43\u0E0A\u0E49\u0E07\u0E32\u0E19\u0E44\u0E14\u0E49\u0E23\u0E32\u0E22\u0E01\u0E32\u0E23\u0E43\u0E2B\u0E21\u0E48 (New deployment)"</b></li>
+        <li>\u0E04\u0E25\u0E34\u0E01\u0E44\u0E2D\u0E04\u0E2D\u0E19\u0E23\u0E39\u0E1B\u0E40\u0E1F\u0E37\u0E2D\u0E07 \u2699\uFE0F \u0E02\u0E49\u0E32\u0E07\u0E04\u0E33\u0E27\u0E48\u0E32\u0E40\u0E25\u0E37\u0E2D\u0E01\u0E1B\u0E23\u0E30\u0E40\u0E20\u0E17 &rarr; \u0E40\u0E25\u0E37\u0E2D\u0E01 <b>"\u0E40\u0E27\u0E47\u0E1A\u0E41\u0E2D\u0E1B (Web app)"</b></li>
+        <li>\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32 2 \u0E0A\u0E48\u0E2D\u0E07\u0E19\u0E35\u0E49:
+          <ul>
+            <li><b>\u0E14\u0E33\u0E40\u0E19\u0E34\u0E19\u0E01\u0E32\u0E23\u0E43\u0E19\u0E10\u0E32\u0E19\u0E30 (Execute as):</b> \u0E40\u0E25\u0E37\u0E2D\u0E01 <b>"\u0E09\u0E31\u0E19 (Me)"</b></li>
+            <li><b>\u0E1C\u0E39\u0E49\u0E17\u0E35\u0E48\u0E21\u0E35\u0E2A\u0E34\u0E17\u0E18\u0E34\u0E4C\u0E40\u0E02\u0E49\u0E32\u0E16\u0E36\u0E07 (Who has access):</b> \u0E40\u0E25\u0E37\u0E2D\u0E01 <b>"\u0E17\u0E38\u0E01\u0E04\u0E19 (Anyone)"</b></li>
+          </ul>
+        </li>
+        <li>\u0E01\u0E14\u0E1B\u0E38\u0E48\u0E21 <b>"\u0E17\u0E33\u0E43\u0E2B\u0E49\u0E43\u0E0A\u0E49\u0E07\u0E32\u0E19\u0E44\u0E14\u0E49 (Deploy)"</b> &rarr; \u0E01\u0E14 <b>"\u0E43\u0E2B\u0E49\u0E2A\u0E34\u0E17\u0E18\u0E34\u0E4C\u0E40\u0E02\u0E49\u0E32\u0E16\u0E36\u0E07 (Authorize access)"</b> &rarr; \u0E40\u0E25\u0E37\u0E2D\u0E01\u0E1A\u0E31\u0E0D\u0E0A\u0E35 Gmail \u0E02\u0E2D\u0E07\u0E04\u0E38\u0E13 (\u0E2B\u0E32\u0E01\u0E02\u0E36\u0E49\u0E19\u0E2B\u0E19\u0E49\u0E32\u0E40\u0E15\u0E37\u0E2D\u0E19 Google hasn't verified this app \u0E43\u0E2B\u0E49\u0E01\u0E14 <b>Advanced / \u0E02\u0E31\u0E49\u0E19\u0E2A\u0E39\u0E07</b> &rarr; <b>Go to ... (unsafe)</b> &rarr; <b>Allow / \u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15</b>)</li>
+        <li>\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E25\u0E34\u0E07\u0E01\u0E4C <b>Web app URL</b> (\u0E17\u0E35\u0E48\u0E25\u0E07\u0E17\u0E49\u0E32\u0E22\u0E14\u0E49\u0E27\u0E22 <code>/exec</code>) \u0E01\u0E25\u0E31\u0E1A\u0E21\u0E32\u0E27\u0E32\u0E07\u0E43\u0E19\u0E0A\u0E48\u0E2D\u0E07\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E02\u0E2D\u0E07 Obsidian \u0E44\u0E14\u0E49\u0E40\u0E25\u0E22\u0E04\u0E23\u0E31\u0E1A!</li>
+      </ol>
+    `;
+    const copyBtn = contentEl.createEl("button", {
+      text: "\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E42\u0E04\u0E49\u0E14\u0E14\u0E49\u0E32\u0E19\u0E25\u0E48\u0E32\u0E07",
+      cls: "mod-cta",
+      attr: { style: "margin-bottom: 10px;" }
+    });
+    copyBtn.addEventListener("click", async () => {
+      await navigator.clipboard.writeText(this.code);
+      new import_obsidian4.Notice("\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E42\u0E04\u0E49\u0E14\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E40\u0E23\u0E35\u0E22\u0E1A\u0E23\u0E49\u0E2D\u0E22\u0E41\u0E25\u0E49\u0E27!");
+    });
+    const pre = contentEl.createEl("textarea", {
+      cls: "gdrive-log-box",
+      attr: { rows: "12", readonly: "true", style: "width: 100%;" }
+    });
+    pre.value = this.code;
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+var ManualAuthCodeModal = class extends import_obsidian4.Modal {
+  constructor(app, plugin, authUrl, verifier, onDone) {
+    super(app);
+    this.plugin = plugin;
+    this.authUrl = authUrl;
+    this.verifier = verifier;
+    this.onDone = onDone;
+  }
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.createEl("h3", { text: "\u0E22\u0E37\u0E19\u0E22\u0E31\u0E19\u0E15\u0E31\u0E27\u0E15\u0E19 Google Drive" });
+    const info = contentEl.createDiv({ cls: "gdrive-help-card" });
+    info.innerHTML = import_obsidian4.Platform.isDesktopApp ? `\u0E23\u0E30\u0E1A\u0E1A\u0E44\u0E14\u0E49\u0E40\u0E1B\u0E34\u0E14\u0E2B\u0E19\u0E49\u0E32\u0E40\u0E27\u0E47\u0E1A Google Login \u0E43\u0E19\u0E40\u0E1A\u0E23\u0E32\u0E27\u0E4C\u0E40\u0E0B\u0E2D\u0E23\u0E4C\u0E41\u0E25\u0E49\u0E27<br>\u2022 <b>\u0E1A\u0E19\u0E04\u0E2D\u0E21\u0E1E\u0E34\u0E27\u0E40\u0E15\u0E2D\u0E23\u0E4C:</b> \u0E40\u0E21\u0E37\u0E48\u0E2D\u0E01\u0E14 "\u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15 (Allow)" \u0E23\u0E30\u0E1A\u0E1A\u0E08\u0E30\u0E23\u0E31\u0E1A\u0E04\u0E48\u0E32\u0E01\u0E25\u0E31\u0E1A\u0E21\u0E32\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34\u0E41\u0E25\u0E30\u0E2B\u0E19\u0E49\u0E32\u0E15\u0E48\u0E32\u0E07\u0E19\u0E35\u0E49\u0E08\u0E30\u0E1B\u0E34\u0E14\u0E40\u0E2D\u0E07<br>\u2022 <b>\u0E01\u0E23\u0E13\u0E35\u0E2A\u0E33\u0E23\u0E2D\u0E07 / \u0E1A\u0E19\u0E21\u0E37\u0E2D\u0E16\u0E37\u0E2D:</b> \u0E2B\u0E32\u0E01\u0E40\u0E1A\u0E23\u0E32\u0E27\u0E4C\u0E40\u0E0B\u0E2D\u0E23\u0E4C\u0E04\u0E49\u0E32\u0E07\u0E17\u0E35\u0E48\u0E2B\u0E19\u0E49\u0E32 <code>127.0.0.1:53682/callback?code=...</code> \u0E43\u0E2B\u0E49\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01 URL \u0E17\u0E31\u0E49\u0E07\u0E41\u0E16\u0E1A\u0E14\u0E49\u0E32\u0E19\u0E1A\u0E19\u0E21\u0E32\u0E27\u0E32\u0E07\u0E43\u0E19\u0E0A\u0E48\u0E2D\u0E07\u0E14\u0E49\u0E32\u0E19\u0E25\u0E48\u0E32\u0E07\u0E19\u0E35\u0E49\u0E44\u0E14\u0E49\u0E40\u0E25\u0E22\u0E04\u0E23\u0E31\u0E1A` : `\u0E1A\u0E19\u0E21\u0E37\u0E2D\u0E16\u0E37\u0E2D \u0E2B\u0E25\u0E31\u0E07\u0E08\u0E32\u0E01\u0E01\u0E14 "\u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15 (Allow)" \u0E43\u0E19\u0E40\u0E1A\u0E23\u0E32\u0E27\u0E4C\u0E40\u0E0B\u0E2D\u0E23\u0E4C\u0E41\u0E25\u0E49\u0E27 \u0E2B\u0E19\u0E49\u0E32\u0E40\u0E27\u0E47\u0E1A\u0E08\u0E30\u0E40\u0E1B\u0E25\u0E35\u0E48\u0E22\u0E19\u0E44\u0E1B\u0E17\u0E35\u0E48 URL <code>http://127.0.0.1:53682/callback?code=...</code><br>\u0E43\u0E2B\u0E49 <b>\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01 URL \u0E17\u0E31\u0E49\u0E07\u0E2B\u0E21\u0E14\u0E08\u0E32\u0E01\u0E41\u0E16\u0E1A\u0E17\u0E35\u0E48\u0E2D\u0E22\u0E39\u0E48 (Address Bar)</b> \u0E21\u0E32\u0E27\u0E32\u0E07\u0E43\u0E19\u0E0A\u0E48\u0E2D\u0E07\u0E14\u0E49\u0E32\u0E19\u0E25\u0E48\u0E32\u0E07\u0E19\u0E35\u0E49\u0E04\u0E23\u0E31\u0E1A`;
+    const linkBtnDiv = contentEl.createDiv({ attr: { style: "margin-bottom: 12px;" } });
+    const reopenBtn = linkBtnDiv.createEl("button", { text: "\u0E40\u0E1B\u0E34\u0E14\u0E25\u0E34\u0E07\u0E01\u0E4C Google Login \u0E2D\u0E35\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07" });
+    reopenBtn.addEventListener("click", () => {
+      window.open(this.authUrl, "_blank");
+    });
+    const inputEl = contentEl.createEl("input", {
+      type: "text",
+      placeholder: "\u0E27\u0E32\u0E07 URL (http://127.0.0.1:53682/callback?code=...) \u0E2B\u0E23\u0E37\u0E2D Code \u0E17\u0E35\u0E48\u0E19\u0E35\u0E48",
+      cls: "gdrive-code-input"
+    });
+    const submitBtn = contentEl.createEl("button", {
+      text: "\u0E22\u0E37\u0E19\u0E22\u0E31\u0E19\u0E23\u0E2B\u0E31\u0E2A\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D",
+      cls: "mod-cta"
+    });
+    submitBtn.addEventListener("click", async () => {
+      const val = inputEl.value.trim();
+      if (!val) {
+        new import_obsidian4.Notice("\u0E01\u0E23\u0E38\u0E13\u0E32\u0E27\u0E32\u0E07 URL \u0E2B\u0E23\u0E37\u0E2D Authorization Code \u0E01\u0E48\u0E2D\u0E19\u0E04\u0E23\u0E31\u0E1A");
+        return;
+      }
+      submitBtn.disabled = true;
+      submitBtn.textContent = "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A...";
+      try {
+        await exchangeCodeForTokens(this.plugin.settings, val, this.verifier, LOOPBACK_REDIRECT_URI);
+        await this.plugin.saveSettings();
+        new import_obsidian4.Notice(`\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D Google Drive \u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 (${this.plugin.settings.connectedEmail || "Connected"})`);
+        this.onDone();
+        this.close();
+      } catch (err) {
+        new import_obsidian4.Notice(`\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08: ${err?.message || err}`);
+        submitBtn.disabled = false;
+        submitBtn.textContent = "\u0E22\u0E37\u0E19\u0E22\u0E31\u0E19\u0E23\u0E2B\u0E31\u0E2A\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D";
+      }
+    });
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+var ImportAuthBundleModal = class extends import_obsidian4.Modal {
+  constructor(app, plugin, onDone) {
+    super(app);
+    this.plugin = plugin;
+    this.onDone = onDone;
+  }
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.createEl("h3", { text: "\u0E19\u0E33\u0E40\u0E02\u0E49\u0E32 Auth Bundle (\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E21\u0E37\u0E2D\u0E16\u0E37\u0E2D\u0E2B\u0E23\u0E37\u0E2D Vault \u0E2D\u0E37\u0E48\u0E19)" });
+    contentEl.createEl("p", {
+      text: "\u0E27\u0E32\u0E07\u0E02\u0E49\u0E2D\u0E04\u0E27\u0E32\u0E21 Auth Bundle \u0E17\u0E35\u0E48\u0E01\u0E14\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E08\u0E32\u0E01\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E04\u0E2D\u0E21\u0E1E\u0E34\u0E27\u0E40\u0E15\u0E2D\u0E23\u0E4C\u0E17\u0E35\u0E48\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D Google Drive \u0E41\u0E25\u0E49\u0E27:"
+    });
+    const inputEl = contentEl.createEl("textarea", {
+      cls: "gdrive-code-input",
+      attr: { rows: "4", placeholder: "\u0E27\u0E32\u0E07\u0E42\u0E04\u0E49\u0E14 Auth Bundle \u0E17\u0E35\u0E48\u0E19\u0E35\u0E48..." }
+    });
+    const btn = contentEl.createEl("button", { text: "\u0E19\u0E33\u0E40\u0E02\u0E49\u0E32\u0E01\u0E32\u0E23\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E41\u0E25\u0E30\u0E1A\u0E31\u0E0D\u0E0A\u0E35", cls: "mod-cta" });
+    btn.addEventListener("click", async () => {
+      try {
+        importAuthBundle(this.plugin.settings, inputEl.value);
+        await this.plugin.saveSettings();
+        new import_obsidian4.Notice("\u0E19\u0E33\u0E40\u0E02\u0E49\u0E32\u0E1A\u0E31\u0E0D\u0E0A\u0E35 Google Drive \u0E40\u0E23\u0E35\u0E22\u0E1A\u0E23\u0E49\u0E2D\u0E22\u0E41\u0E25\u0E49\u0E27!");
+        this.onDone();
+        this.close();
+      } catch (err) {
+        new import_obsidian4.Notice(`\u0E19\u0E33\u0E40\u0E02\u0E49\u0E32\u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08: ${err?.message || err}`);
+      }
+    });
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+var GDriveSyncSettingTab = class extends import_obsidian4.PluginSettingTab {
+  constructor(app, plugin) {
+    super(app, plugin);
+    this.unsubscribeProgress = null;
+    this.lastCloudPullAt = 0;
+    this.plugin = plugin;
+  }
+  hide() {
+    if (this.unsubscribeProgress) {
+      this.unsubscribeProgress();
+      this.unsubscribeProgress = null;
+    }
+  }
+  display() {
+    if (this.unsubscribeProgress) {
+      this.unsubscribeProgress();
+      this.unsubscribeProgress = null;
+    }
+    const { containerEl } = this;
+    containerEl.empty();
+    const passkey = ensurePersonalPasskey(this.plugin.settings);
+    containerEl.createEl("h2", { text: "Google Drive 2-Way Sync (\u0E0B\u0E34\u0E07\u0E01\u0E4C Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27)" });
+    const isConnected = isAuthConnected(this.plugin.settings);
+    const canSync = hasAuthCredentials(this.plugin.settings);
+    const statusBanner = containerEl.createDiv({ cls: "gdrive-status-banner" });
+    const leftStatus = statusBanner.createDiv();
+    leftStatus.createSpan({
+      cls: `gdrive-status-badge ${isConnected ? "is-connected" : "is-disconnected"}`,
+      text: isConnected ? `\u25CF \u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E41\u0E25\u0E49\u0E27 (${this.plugin.settings.connectedEmail || "\u0E1E\u0E23\u0E49\u0E2D\u0E21\u0E0B\u0E34\u0E07\u0E01\u0E4C"})` : "\u25CF \u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27"
+    });
+    const shared = this.plugin.settings.sharedMetadata;
+    const cloudTimeDiv = leftStatus.createDiv();
+    cloudTimeDiv.style.fontSize = "0.85em";
+    cloudTimeDiv.style.marginTop = "6px";
+    cloudTimeDiv.style.color = "var(--text-normal)";
+    if (shared && shared.lastSyncTime > 0) {
+      const icon = shared.lastSyncPlatform === "mobile" ? "\u{1F4F1}" : "\u{1F4BB}";
+      cloudTimeDiv.innerHTML = `\u{1F310} <b>\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14\u0E23\u0E48\u0E27\u0E21\u0E01\u0E31\u0E19\u0E17\u0E38\u0E01\u0E2D\u0E38\u0E1B\u0E01\u0E23\u0E13\u0E4C (Cloud):</b> ${formatFullDateTimeThai(shared.lastSyncTime)}<br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;\u0E42\u0E14\u0E22\u0E2D\u0E38\u0E1B\u0E01\u0E23\u0E13\u0E4C: <b>${icon} ${shared.lastSyncDevice}</b> (\u2B06\uFE0F ${shared.lastUploaded} | \u2B07\uFE0F ${shared.lastDownloaded} | \u23ED\uFE0F ${shared.lastSkipped})`;
+    } else {
+      cloudTimeDiv.innerHTML = `\u{1F310} <b>\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14\u0E23\u0E48\u0E27\u0E21\u0E01\u0E31\u0E19\u0E17\u0E38\u0E01\u0E2D\u0E38\u0E1B\u0E01\u0E23\u0E13\u0E4C (Cloud):</b> \u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E21\u0E35\u0E1B\u0E23\u0E30\u0E27\u0E31\u0E15\u0E34\u0E1A\u0E19 Cloud`;
+    }
+    const localTimeDiv = leftStatus.createDiv({
+      text: this.plugin.settings.lastSyncTime > 0 ? `\u{1F4CD} \u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14\u0E1A\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E19\u0E35\u0E49 (${this.plugin.settings.deviceName || detectDefaultDeviceName()}): ${formatFullDateTimeThai(
+        this.plugin.settings.lastSyncTime
+      )}` : `\u{1F4CD} \u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14\u0E1A\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E19\u0E35\u0E49: \u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E40\u0E04\u0E22\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E08\u0E32\u0E01\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E19\u0E35\u0E49`
+    });
+    localTimeDiv.style.fontSize = "0.82em";
+    localTimeDiv.style.color = "var(--text-muted)";
+    localTimeDiv.style.marginTop = "4px";
+    const actionBtnGroup = statusBanner.createDiv({
+      attr: { style: "display: flex; flex-direction: column; gap: 6px; align-items: flex-end;" }
+    });
+    const syncNowBtn = actionBtnGroup.createEl("button", {
+      text: this.plugin.isSyncing ? "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E2D\u0E22\u0E39\u0E48..." : "Sync \u0E15\u0E2D\u0E19\u0E19\u0E35\u0E49\u0E40\u0E25\u0E22",
+      cls: "mod-cta"
+    });
+    syncNowBtn.disabled = !canSync || this.plugin.isSyncing;
+    syncNowBtn.addEventListener("click", async () => {
+      syncNowBtn.disabled = true;
+      syncNowBtn.textContent = "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E2D\u0E22\u0E39\u0E48...";
+      await this.plugin.triggerSync(true);
+      this.display();
+    });
+    const refreshHistoryBtn = actionBtnGroup.createEl("button", {
+      text: "\u{1F504} \u0E40\u0E0A\u0E47\u0E04\u0E1B\u0E23\u0E30\u0E27\u0E31\u0E15\u0E34\u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14\u0E08\u0E32\u0E01 Cloud"
+    });
+    refreshHistoryBtn.disabled = !canSync || this.plugin.isSyncing;
+    refreshHistoryBtn.addEventListener("click", async () => {
+      refreshHistoryBtn.disabled = true;
+      refreshHistoryBtn.textContent = "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E14\u0E36\u0E07\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25...";
+      await this.plugin.refreshSharedHistoryFromCloud(false);
+      this.lastCloudPullAt = Date.now();
+      this.display();
+    });
+    if (canSync && !this.plugin.isSyncing && Date.now() - this.lastCloudPullAt > 15e3) {
+      this.lastCloudPullAt = Date.now();
+      this.plugin.refreshSharedHistoryFromCloud(true).then(() => {
+        if (containerEl.isConnected) {
+          this.display();
+        }
+      });
+    }
+    const progressCard = containerEl.createDiv({ cls: "gdrive-progress-card" });
+    progressCard.style.display = this.plugin.isSyncing ? "block" : "none";
+    const progHeader = progressCard.createDiv({ cls: "gdrive-progress-header" });
+    const progTitle = progHeader.createSpan({ text: "\u{1F504} \u0E01\u0E33\u0E25\u0E31\u0E07\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E01\u0E31\u0E1A Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27..." });
+    const progPercent = progHeader.createSpan({ text: "0%" });
+    const progTrack = progressCard.createDiv({ cls: "gdrive-progress-track" });
+    const progFill = progTrack.createDiv({ cls: "gdrive-progress-fill" });
+    progFill.style.width = "0%";
+    const progFile = progressCard.createDiv({
+      cls: "gdrive-progress-file",
+      text: "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19..."
+    });
+    const progFooter = progressCard.createDiv({ cls: "gdrive-progress-stats" });
+    const progStats = progFooter.createSpan({
+      text: "\u2B06\uFE0F \u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14: 0 | \u2B07\uFE0F \u0E14\u0E32\u0E27\u0E19\u0E4C\u0E42\u0E2B\u0E25\u0E14: 0 | \u23ED\uFE0F \u0E15\u0E23\u0E07\u0E01\u0E31\u0E19\u0E41\u0E25\u0E49\u0E27: 0"
+    });
+    const stopBtn = progFooter.createEl("button", {
+      text: "\u23F9\uFE0F \u0E2B\u0E22\u0E38\u0E14\u0E1E\u0E31\u0E01\u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C (\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E04\u0E27\u0E32\u0E21\u0E04\u0E37\u0E1A\u0E2B\u0E19\u0E49\u0E32)"
+    });
+    stopBtn.addEventListener("click", () => {
+      stopBtn.disabled = true;
+      stopBtn.textContent = "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E2B\u0E22\u0E38\u0E14\u0E41\u0E25\u0E30\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01...";
+      this.plugin.requestStopSync();
+    });
+    const renderProgress = (state) => {
+      if (!state) {
+        progressCard.style.display = "none";
+        syncNowBtn.disabled = !canSync;
+        syncNowBtn.textContent = "Sync \u0E15\u0E2D\u0E19\u0E19\u0E35\u0E49\u0E40\u0E25\u0E22";
+        return;
+      }
+      progressCard.style.display = "block";
+      syncNowBtn.disabled = true;
+      syncNowBtn.textContent = "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E2D\u0E22\u0E39\u0E48...";
+      if (state.phase === "syncing" && state.total > 0) {
+        progTitle.textContent = `\u{1F504} \u0E01\u0E33\u0E25\u0E31\u0E07\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E44\u0E1F\u0E25\u0E4C (${state.current} / ${state.total} \u0E44\u0E1F\u0E25\u0E4C)`;
+      } else {
+        progTitle.textContent = `\u{1F504} ${state.message}`;
+      }
+      progPercent.textContent = `${state.percent}%`;
+      progFill.style.width = `${state.percent}%`;
+      progFile.textContent = state.currentFile ? `\u0E44\u0E1F\u0E25\u0E4C\u0E1B\u0E31\u0E08\u0E08\u0E38\u0E1A\u0E31\u0E19: ${state.currentFile}` : state.message;
+      progStats.textContent = `\u2B06\uFE0F \u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14: ${state.uploaded} | \u2B07\uFE0F \u0E14\u0E32\u0E27\u0E19\u0E4C\u0E42\u0E2B\u0E25\u0E14: ${state.downloaded} | \u23ED\uFE0F \u0E15\u0E23\u0E07\u0E01\u0E31\u0E19\u0E41\u0E25\u0E49\u0E27: ${state.skipped} | \u26A0\uFE0F \u0E0A\u0E19\u0E01\u0E31\u0E19: ${state.conflicts}`;
+    };
+    if (this.plugin.currentProgress) {
+      renderProgress(this.plugin.currentProgress);
+    }
+    this.unsubscribeProgress = this.plugin.onProgressChange(renderProgress);
+    containerEl.createEl("h3", { text: "1. \u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E01\u0E31\u0E1A Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E02\u0E2D\u0E07\u0E04\u0E38\u0E13" });
+    new import_obsidian4.Setting(containerEl).setName("\u0E23\u0E39\u0E1B\u0E41\u0E1A\u0E1A\u0E01\u0E32\u0E23\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D").setDesc("\u0E41\u0E19\u0E30\u0E19\u0E33 'Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27 (Apps Script)' \u0E40\u0E1E\u0E23\u0E32\u0E30\u0E17\u0E33\u0E43\u0E19 Drive \u0E15\u0E31\u0E27\u0E40\u0E2D\u0E07\u0E44\u0E14\u0E49\u0E40\u0E25\u0E22 \u0E44\u0E21\u0E48\u0E15\u0E49\u0E2D\u0E07\u0E43\u0E0A\u0E49 Google Cloud Console").addDropdown(
+      (drop) => drop.addOption("personal-script", "Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27 (\u0E1C\u0E48\u0E32\u0E19 Apps Script \u2014 \u0E44\u0E21\u0E48\u0E15\u0E49\u0E2D\u0E07\u0E43\u0E0A\u0E49 Google Cloud \u0E41\u0E19\u0E30\u0E19\u0E33!)").addOption("oauth", "OAuth 2.0 \u0E02\u0E31\u0E49\u0E19\u0E2A\u0E39\u0E07 (\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E1C\u0E39\u0E49\u0E17\u0E35\u0E48\u0E21\u0E35 Client ID / Secret \u0E40\u0E2D\u0E07)").setValue(this.plugin.settings.authMode).onChange(async (value) => {
+        this.plugin.settings.authMode = value;
+        await this.plugin.saveSettings();
+        this.display();
+      })
+    );
+    if (this.plugin.settings.authMode === "personal-script") {
+      const scriptCode = generatePersonalAppsScriptCode(passkey);
+      const guideCard = containerEl.createDiv({ cls: "gdrive-help-card" });
+      guideCard.innerHTML = `<b>\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E43\u0E19 3 \u0E02\u0E31\u0E49\u0E19\u0E15\u0E2D\u0E19\u0E07\u0E48\u0E32\u0E22\u0E46 (\u0E44\u0E21\u0E48\u0E15\u0E49\u0E2D\u0E07\u0E2A\u0E21\u0E31\u0E04\u0E23 Google Cloud):</b><br>1\uFE0F\u20E3 \u0E01\u0E14\u0E1B\u0E38\u0E48\u0E21 <b>"1. \u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E42\u0E04\u0E49\u0E14\u0E2A\u0E04\u0E23\u0E34\u0E1B\u0E15\u0E4C"</b> \u0E14\u0E49\u0E32\u0E19\u0E25\u0E48\u0E32\u0E07<br>2\uFE0F\u20E3 \u0E01\u0E14\u0E1B\u0E38\u0E48\u0E21 <b>"2. \u0E40\u0E1B\u0E34\u0E14 script.google.com"</b> &rarr; \u0E01\u0E14 <b>\u0E42\u0E04\u0E23\u0E07\u0E01\u0E32\u0E23\u0E43\u0E2B\u0E21\u0E48 (New project)</b> &rarr; \u0E27\u0E32\u0E07\u0E42\u0E04\u0E49\u0E14\u0E17\u0E31\u0E1A\u0E17\u0E31\u0E49\u0E07\u0E2B\u0E21\u0E14 &rarr; \u0E01\u0E14 <b>Deploy (\u0E01\u0E32\u0E23\u0E17\u0E33\u0E43\u0E2B\u0E49\u0E43\u0E0A\u0E49\u0E07\u0E32\u0E19\u0E44\u0E14\u0E49) &gt; New deployment &gt; Web app</b> (\u0E40\u0E25\u0E37\u0E2D\u0E01 Execute as: <b>Me/\u0E09\u0E31\u0E19</b> \u0E41\u0E25\u0E30 Who has access: <b>Anyone/\u0E17\u0E38\u0E01\u0E04\u0E19</b>)<br>3\uFE0F\u20E3 \u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E25\u0E34\u0E07\u0E01\u0E4C <b>Web app URL</b> \u0E17\u0E35\u0E48\u0E44\u0E14\u0E49\u0E21\u0E32\u0E27\u0E32\u0E07\u0E43\u0E19\u0E0A\u0E48\u0E2D\u0E07\u0E14\u0E49\u0E32\u0E19\u0E25\u0E48\u0E32\u0E07 \u0E41\u0E25\u0E49\u0E27\u0E01\u0E14 <b>"\u0E17\u0E14\u0E2A\u0E2D\u0E1A\u0E41\u0E25\u0E30\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D"</b>`;
+      new import_obsidian4.Setting(containerEl).setName("\u0E02\u0E31\u0E49\u0E19\u0E17\u0E35\u0E48 1 & 2: \u0E19\u0E33\u0E42\u0E04\u0E49\u0E14\u0E44\u0E1B\u0E27\u0E32\u0E07\u0E43\u0E19 Google Apps Script \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27").setDesc("\u0E42\u0E04\u0E49\u0E14\u0E19\u0E35\u0E49\u0E1D\u0E31\u0E07\u0E23\u0E2B\u0E31\u0E2A\u0E1B\u0E25\u0E2D\u0E14\u0E20\u0E31\u0E22\u0E40\u0E09\u0E1E\u0E32\u0E30\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E02\u0E2D\u0E07\u0E04\u0E38\u0E13\u0E44\u0E27\u0E49\u0E41\u0E25\u0E49\u0E27 (\u0E17\u0E33\u0E07\u0E32\u0E19\u0E43\u0E19 Google Drive \u0E02\u0E2D\u0E07\u0E04\u0E38\u0E13\u0E42\u0E14\u0E22\u0E15\u0E23\u0E07 100%)").addButton(
+        (btn) => btn.setButtonText("1. \u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E42\u0E04\u0E49\u0E14\u0E2A\u0E04\u0E23\u0E34\u0E1B\u0E15\u0E4C").setCta().onClick(async () => {
+          await navigator.clipboard.writeText(scriptCode);
+          await this.plugin.saveSettings();
+          new import_obsidian4.Notice("\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E42\u0E04\u0E49\u0E14\u0E40\u0E23\u0E35\u0E22\u0E1A\u0E23\u0E49\u0E2D\u0E22! \u0E01\u0E14\u0E1B\u0E38\u0E48\u0E21 '2. \u0E40\u0E1B\u0E34\u0E14 script.google.com' \u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E19\u0E33\u0E44\u0E1B\u0E27\u0E32\u0E07\u0E44\u0E14\u0E49\u0E40\u0E25\u0E22\u0E04\u0E23\u0E31\u0E1A");
+        })
+      ).addButton(
+        (btn) => btn.setButtonText("2. \u0E40\u0E1B\u0E34\u0E14 script.google.com").onClick(() => {
+          window.open("https://script.google.com/home", "_blank");
+        })
+      ).addButton(
+        (btn) => btn.setButtonText("\u0E14\u0E39\u0E27\u0E34\u0E18\u0E35\u0E17\u0E33\u0E25\u0E30\u0E40\u0E2D\u0E35\u0E22\u0E14 & \u0E14\u0E39\u0E42\u0E04\u0E49\u0E14").onClick(() => {
+          new PersonalScriptGuideModal(this.app, scriptCode).open();
+        })
+      );
+      new import_obsidian4.Setting(containerEl).setName("\u0E02\u0E31\u0E49\u0E19\u0E17\u0E35\u0E48 3: \u0E27\u0E32\u0E07\u0E25\u0E34\u0E07\u0E01\u0E4C Web App URL \u0E08\u0E32\u0E01 Google Apps Script").setDesc("\u0E25\u0E34\u0E07\u0E01\u0E4C\u0E17\u0E35\u0E48\u0E02\u0E36\u0E49\u0E19\u0E15\u0E49\u0E19\u0E14\u0E49\u0E27\u0E22 https://script.google.com/macros/s/... \u0E41\u0E25\u0E30\u0E25\u0E07\u0E17\u0E49\u0E32\u0E22\u0E14\u0E49\u0E27\u0E22 /exec").addText((text) => {
+        text.inputEl.style.width = "320px";
+        text.setPlaceholder("https://script.google.com/macros/s/.../exec").setValue(this.plugin.settings.appsScriptUrl).onChange(async (value) => {
+          this.plugin.settings.appsScriptUrl = value.trim();
+          await this.plugin.saveSettings();
+        });
+      }).addButton(
+        (btn) => btn.setButtonText("\u0E17\u0E14\u0E2A\u0E2D\u0E1A\u0E41\u0E25\u0E30\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27").setCta().onClick(async () => {
+          try {
+            new import_obsidian4.Notice("\u0E01\u0E33\u0E25\u0E31\u0E07\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E44\u0E1B\u0E22\u0E31\u0E07 Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E02\u0E2D\u0E07\u0E04\u0E38\u0E13...");
+            await fetchTokenFromPersonalScript(this.plugin.settings, () => this.plugin.saveSettings());
+            new import_obsidian4.Notice(
+              `\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08! (${this.plugin.settings.connectedEmail || "Connected"})`
+            );
+            this.display();
+          } catch (err) {
+            new import_obsidian4.Notice(`\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08: ${err?.message || err}`, 8e3);
+          }
+        })
+      );
+      new import_obsidian4.Setting(containerEl).setName("\u0E23\u0E2B\u0E31\u0E2A\u0E25\u0E31\u0E1A\u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27 (Passkey)").setDesc("\u0E23\u0E30\u0E1A\u0E1A\u0E2A\u0E38\u0E48\u0E21\u0E2A\u0E23\u0E49\u0E32\u0E07\u0E43\u0E2B\u0E49\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E1B\u0E49\u0E2D\u0E07\u0E01\u0E31\u0E19\u0E44\u0E21\u0E48\u0E43\u0E2B\u0E49\u0E04\u0E19\u0E2D\u0E37\u0E48\u0E19\u0E40\u0E23\u0E35\u0E22\u0E01\u0E43\u0E0A\u0E49 Web App \u0E02\u0E2D\u0E07\u0E04\u0E38\u0E13 (\u0E15\u0E49\u0E2D\u0E07\u0E15\u0E23\u0E07\u0E01\u0E31\u0E1A SECRET_PASSKEY \u0E43\u0E19\u0E2A\u0E04\u0E23\u0E34\u0E1B\u0E15\u0E4C)").addText(
+        (text) => text.setValue(this.plugin.settings.appsScriptPasskey).onChange(async (value) => {
+          this.plugin.settings.appsScriptPasskey = value.trim();
+          await this.plugin.saveSettings();
+        })
+      );
+    } else {
+      const guideCard = containerEl.createDiv({ cls: "gdrive-help-card" });
+      guideCard.innerHTML = `<b>\u0E42\u0E2B\u0E21\u0E14 OAuth 2.0:</b> \u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E1C\u0E39\u0E49\u0E17\u0E35\u0E48\u0E21\u0E35 OAuth Client ID \u0E1B\u0E23\u0E30\u0E40\u0E20\u0E17 Desktop app (\u0E43\u0E0A\u0E49 Redirect URI <code>${LOOPBACK_REDIRECT_URI}</code>)`;
+      new import_obsidian4.Setting(containerEl).setName("Google OAuth Client ID").setDesc("\u0E23\u0E39\u0E1B\u0E41\u0E1A\u0E1A\u0E40\u0E0A\u0E48\u0E19 123456789-xxxx.apps.googleusercontent.com").addText(
+        (text) => text.setPlaceholder("\u0E27\u0E32\u0E07 Client ID \u0E17\u0E35\u0E48\u0E19\u0E35\u0E48...").setValue(this.plugin.settings.clientId).onChange(async (value) => {
+          this.plugin.settings.clientId = value.trim();
+          await this.plugin.saveSettings();
+        })
+      );
+      new import_obsidian4.Setting(containerEl).setName("Google OAuth Client Secret").setDesc("\u0E23\u0E39\u0E1B\u0E41\u0E1A\u0E1A\u0E40\u0E0A\u0E48\u0E19 GOCSPX-xxxxxxxxxxxxxxxx").addText((text) => {
+        text.inputEl.type = "password";
+        text.setPlaceholder("\u0E27\u0E32\u0E07 Client Secret \u0E17\u0E35\u0E48\u0E19\u0E35\u0E48...").setValue(this.plugin.settings.clientSecret).onChange(async (value) => {
+          this.plugin.settings.clientSecret = value.trim();
+          await this.plugin.saveSettings();
+        });
+      });
+      new import_obsidian4.Setting(containerEl).setName("\u0E40\u0E02\u0E49\u0E32\u0E2A\u0E39\u0E48\u0E23\u0E30\u0E1A\u0E1A\u0E14\u0E49\u0E27\u0E22 OAuth 2.0").addButton(
+        (btn) => btn.setButtonText(isConnected ? "\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E43\u0E2B\u0E21\u0E48 (Re-login)" : "\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D Google Drive").setCta().onClick(async () => {
+          if (!this.plugin.settings.clientId || !this.plugin.settings.clientSecret) {
+            new import_obsidian4.Notice("\u0E01\u0E23\u0E38\u0E13\u0E32\u0E01\u0E23\u0E2D\u0E01 Client ID \u0E41\u0E25\u0E30 Client Secret \u0E01\u0E48\u0E2D\u0E19\u0E01\u0E14\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E04\u0E23\u0E31\u0E1A");
+            return;
+          }
+          let modalRef = null;
+          const { authUrl, verifier } = await startDesktopLoopbackAuth(
+            this.plugin.settings,
+            () => this.plugin.saveSettings(),
+            () => {
+              if (modalRef) modalRef.close();
+              this.display();
+            }
+          );
+          modalRef = new ManualAuthCodeModal(this.app, this.plugin, authUrl, verifier, () => {
+            this.display();
+          });
+          modalRef.open();
+        })
+      );
+    }
+    new import_obsidian4.Setting(containerEl).setName("\u0E41\u0E0A\u0E23\u0E4C\u0E01\u0E32\u0E23\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E43\u0E2B\u0E49\u0E04\u0E23\u0E1A\u0E17\u0E38\u0E01 Vault / \u0E21\u0E37\u0E2D\u0E16\u0E37\u0E2D").setDesc("\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E40\u0E2A\u0E23\u0E47\u0E08\u0E41\u0E04\u0E48 Vault \u0E40\u0E14\u0E35\u0E22\u0E27 \u0E41\u0E25\u0E49\u0E27\u0E01\u0E14\u0E1B\u0E38\u0E48\u0E21\u0E19\u0E35\u0E49\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E2A\u0E48\u0E07\u0E15\u0E48\u0E2D\u0E01\u0E32\u0E23\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E44\u0E1B\u0E22\u0E31\u0E07\u0E17\u0E31\u0E49\u0E07 7 Vault \u0E43\u0E19\u0E04\u0E2D\u0E21 \u0E2B\u0E23\u0E37\u0E2D\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01\u0E44\u0E1B\u0E43\u0E2A\u0E48\u0E21\u0E37\u0E2D\u0E16\u0E37\u0E2D\u0E44\u0E14\u0E49\u0E17\u0E31\u0E19\u0E17\u0E35").addButton(
+      (btn) => btn.setButtonText("\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E1B\u0E25\u0E31\u0E4A\u0E01\u0E2D\u0E34\u0E19 & \u0E1A\u0E31\u0E0D\u0E0A\u0E35\u0E44\u0E1B\u0E17\u0E38\u0E01 Vault \u0E43\u0E19\u0E04\u0E2D\u0E21\u0E19\u0E35\u0E49").setCta().onClick(async () => {
+        await this.plugin.propagateToAllDesktopVaults();
+      })
+    ).addButton(
+      (btn) => btn.setButtonText("\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01 Auth Bundle (\u0E44\u0E1B\u0E43\u0E2A\u0E48\u0E21\u0E37\u0E2D\u0E16\u0E37\u0E2D)").onClick(async () => {
+        if (!hasAuthCredentials(this.plugin.settings)) {
+          new import_obsidian4.Notice("\u0E01\u0E23\u0E38\u0E13\u0E32\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E41\u0E25\u0E30\u0E17\u0E14\u0E2A\u0E2D\u0E1A\u0E01\u0E32\u0E23\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D Google Drive \u0E43\u0E2B\u0E49\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08\u0E01\u0E48\u0E2D\u0E19\u0E04\u0E23\u0E31\u0E1A");
+          return;
+        }
+        const bundle = exportAuthBundle(this.plugin.settings);
+        await navigator.clipboard.writeText(bundle);
+        new import_obsidian4.Notice("\u0E04\u0E31\u0E14\u0E25\u0E2D\u0E01 Auth Bundle \u0E25\u0E07 Clipboard \u0E41\u0E25\u0E49\u0E27! \u0E19\u0E33\u0E44\u0E1B\u0E01\u0E14 '\u0E19\u0E33\u0E40\u0E02\u0E49\u0E32 Auth Bundle' \u0E1A\u0E19\u0E21\u0E37\u0E2D\u0E16\u0E37\u0E2D\u0E44\u0E14\u0E49\u0E40\u0E25\u0E22");
+      })
+    ).addButton(
+      (btn) => btn.setButtonText("\u0E19\u0E33\u0E40\u0E02\u0E49\u0E32 Auth Bundle").onClick(() => {
+        new ImportAuthBundleModal(this.app, this.plugin, () => this.display()).open();
+      })
+    );
+    containerEl.createEl("h3", { text: "2. \u0E0A\u0E37\u0E48\u0E2D\u0E2D\u0E38\u0E1B\u0E01\u0E23\u0E13\u0E4C & \u0E42\u0E1F\u0E25\u0E40\u0E14\u0E2D\u0E23\u0E4C\u0E1B\u0E25\u0E32\u0E22\u0E17\u0E32\u0E07\u0E1A\u0E19 Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27" });
+    new import_obsidian4.Setting(containerEl).setName("\u0E0A\u0E37\u0E48\u0E2D\u0E2D\u0E38\u0E1B\u0E01\u0E23\u0E13\u0E4C\u0E19\u0E35\u0E49 (Device Name)").setDesc("\u0E0A\u0E37\u0E48\u0E2D\u0E17\u0E35\u0E48\u0E08\u0E30\u0E41\u0E2A\u0E14\u0E07\u0E43\u0E19\u0E1B\u0E23\u0E30\u0E27\u0E31\u0E15\u0E34\u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E23\u0E48\u0E27\u0E21\u0E01\u0E31\u0E19\u0E17\u0E38\u0E01\u0E41\u0E1E\u0E25\u0E15\u0E1F\u0E2D\u0E23\u0E4C\u0E21 \u0E40\u0E0A\u0E48\u0E19 'PC \u0E1A\u0E49\u0E32\u0E19', 'Notebook', 'iPad', 'iPhone'").addText(
+      (text) => text.setPlaceholder(detectDefaultDeviceName()).setValue(this.plugin.settings.deviceName).onChange(async (value) => {
+        this.plugin.settings.deviceName = value.trim() || detectDefaultDeviceName();
+        await this.plugin.saveSettings();
+      })
+    );
+    const currentVaultName = this.app.vault.getName();
+    const effectiveVaultFolder = this.plugin.settings.vaultFolderName || currentVaultName;
+    new import_obsidian4.Setting(containerEl).setName("\u0E42\u0E1F\u0E25\u0E40\u0E14\u0E2D\u0E23\u0E4C\u0E2B\u0E25\u0E31\u0E01\u0E1A\u0E19 Google Drive (Root Folder)").setDesc(`\u0E44\u0E1F\u0E25\u0E4C\u0E02\u0E2D\u0E07 Vault \u0E19\u0E35\u0E49\u0E08\u0E30\u0E16\u0E39\u0E01\u0E40\u0E01\u0E47\u0E1A\u0E44\u0E27\u0E49\u0E43\u0E19 Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E17\u0E35\u0E48: My Drive/${this.plugin.settings.remoteRootFolder}/${effectiveVaultFolder}`).addText(
+      (text) => text.setPlaceholder("ObsidianVaults").setValue(this.plugin.settings.remoteRootFolder).onChange(async (value) => {
+        this.plugin.settings.remoteRootFolder = value.trim() || "ObsidianVaults";
+        await this.plugin.saveSettings();
+      })
+    );
+    new import_obsidian4.Setting(containerEl).setName("\u0E0A\u0E37\u0E48\u0E2D\u0E42\u0E1F\u0E25\u0E40\u0E14\u0E2D\u0E23\u0E4C\u0E02\u0E2D\u0E07 Vault \u0E19\u0E35\u0E49\u0E1A\u0E19 Drive").setDesc(`\u0E40\u0E27\u0E49\u0E19\u0E27\u0E48\u0E32\u0E07\u0E44\u0E27\u0E49\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E43\u0E0A\u0E49\u0E0A\u0E37\u0E48\u0E2D Vault \u0E1B\u0E31\u0E08\u0E08\u0E38\u0E1A\u0E31\u0E19\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34 ("${currentVaultName}") \u0E41\u0E22\u0E01\u0E44\u0E21\u0E48\u0E1B\u0E19\u0E01\u0E31\u0E1A Vault \u0E2D\u0E37\u0E48\u0E19`).addText(
+      (text) => text.setPlaceholder(currentVaultName).setValue(this.plugin.settings.vaultFolderName).onChange(async (value) => {
+        this.plugin.settings.vaultFolderName = value.trim();
+        await this.plugin.saveSettings();
+      })
+    );
+    containerEl.createEl("h3", { text: "3. \u0E23\u0E39\u0E1B\u0E41\u0E1A\u0E1A\u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C 2 \u0E17\u0E32\u0E07 & \u0E01\u0E32\u0E23\u0E41\u0E08\u0E49\u0E07\u0E40\u0E15\u0E37\u0E2D\u0E19 (Sync & Notifications)" });
+    new import_obsidian4.Setting(containerEl).setName("\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E44\u0E1F\u0E25\u0E4C\u0E16\u0E39\u0E01\u0E41\u0E01\u0E49\u0E0A\u0E19\u0E01\u0E31\u0E19\u0E17\u0E31\u0E49\u0E07 2 \u0E1D\u0E31\u0E48\u0E07 (Conflict Resolution)").setDesc("\u0E01\u0E33\u0E2B\u0E19\u0E14\u0E27\u0E34\u0E18\u0E35\u0E08\u0E31\u0E14\u0E01\u0E32\u0E23\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E44\u0E1F\u0E25\u0E4C\u0E40\u0E14\u0E35\u0E22\u0E27\u0E01\u0E31\u0E19\u0E16\u0E39\u0E01\u0E41\u0E01\u0E49\u0E44\u0E02\u0E17\u0E31\u0E49\u0E07\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E41\u0E25\u0E30\u0E1A\u0E19 Google Drive \u0E1E\u0E23\u0E49\u0E2D\u0E21\u0E01\u0E31\u0E19").addDropdown(
+      (drop) => drop.addOption("keep-both", "\u0E40\u0E01\u0E47\u0E1A\u0E44\u0E27\u0E49\u0E17\u0E31\u0E49\u0E07\u0E04\u0E39\u0E48 \u2014 \u0E2A\u0E23\u0E49\u0E32\u0E07\u0E44\u0E1F\u0E25\u0E4C .conflict \u0E41\u0E22\u0E01\u0E44\u0E27\u0E49 (\u0E1B\u0E25\u0E2D\u0E14\u0E20\u0E31\u0E22\u0E17\u0E35\u0E48\u0E2A\u0E38\u0E14 \u0E41\u0E19\u0E30\u0E19\u0E33)").addOption("prefer-newer", "\u0E22\u0E36\u0E14\u0E44\u0E1F\u0E25\u0E4C\u0E17\u0E35\u0E48\u0E21\u0E35\u0E40\u0E27\u0E25\u0E32\u0E41\u0E01\u0E49\u0E44\u0E02\u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14 (Newer Wins)").addOption("prefer-local", "\u0E22\u0E36\u0E14\u0E44\u0E1F\u0E25\u0E4C\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E40\u0E1B\u0E47\u0E19\u0E2B\u0E25\u0E31\u0E01\u0E40\u0E2A\u0E21\u0E2D (Local Wins)").addOption("prefer-remote", "\u0E22\u0E36\u0E14\u0E44\u0E1F\u0E25\u0E4C\u0E1A\u0E19 Google Drive \u0E40\u0E1B\u0E47\u0E19\u0E2B\u0E25\u0E31\u0E01\u0E40\u0E2A\u0E21\u0E2D (Remote Wins)").setValue(this.plugin.settings.conflictStrategy).onChange(async (value) => {
+        this.plugin.settings.conflictStrategy = value;
+        await this.plugin.saveSettings();
+      })
+    );
+    new import_obsidian4.Setting(containerEl).setName("\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E01\u0E32\u0E23\u0E25\u0E1A\u0E44\u0E1F\u0E25\u0E4C (Sync Deletions)").setDesc("\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E25\u0E1A\u0E44\u0E1F\u0E25\u0E4C\u0E43\u0E19\u0E1D\u0E31\u0E48\u0E07\u0E2B\u0E19\u0E36\u0E48\u0E07 \u0E43\u0E2B\u0E49\u0E22\u0E49\u0E32\u0E22\u0E44\u0E1F\u0E25\u0E4C\u0E2D\u0E35\u0E01\u0E1D\u0E31\u0E48\u0E07\u0E25\u0E07\u0E16\u0E31\u0E07\u0E02\u0E22\u0E30 (Trash) \u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34 (\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E01\u0E39\u0E49\u0E04\u0E37\u0E19\u0E08\u0E32\u0E01\u0E16\u0E31\u0E07\u0E02\u0E22\u0E30\u0E44\u0E14\u0E49)").addToggle(
+      (toggle) => toggle.setValue(this.plugin.settings.syncDeletions).onChange(async (value) => {
+        this.plugin.settings.syncDeletions = value;
+        await this.plugin.saveSettings();
+      })
+    );
+    new import_obsidian4.Setting(containerEl).setName("\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34\u0E15\u0E32\u0E21\u0E0A\u0E48\u0E27\u0E07\u0E40\u0E27\u0E25\u0E32 (Auto-Sync Interval)").setDesc("\u0E15\u0E31\u0E49\u0E07\u0E40\u0E27\u0E25\u0E32\u0E43\u0E2B\u0E49\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34\u0E40\u0E1A\u0E37\u0E49\u0E2D\u0E07\u0E2B\u0E25\u0E31\u0E07 (0 = \u0E1B\u0E34\u0E14\u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E15\u0E32\u0E21\u0E40\u0E27\u0E25\u0E32)").addDropdown(
+      (drop) => drop.addOption("0", "\u0E1B\u0E34\u0E14 (\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E01\u0E14\u0E1B\u0E38\u0E48\u0E21\u0E2B\u0E23\u0E37\u0E2D\u0E43\u0E0A\u0E49\u0E04\u0E33\u0E2A\u0E31\u0E48\u0E07)").addOption("5", "\u0E17\u0E38\u0E01 5 \u0E19\u0E32\u0E17\u0E35").addOption("10", "\u0E17\u0E38\u0E01 10 \u0E19\u0E32\u0E17\u0E35").addOption("15", "\u0E17\u0E38\u0E01 15 \u0E19\u0E32\u0E17\u0E35").addOption("30", "\u0E17\u0E38\u0E01 30 \u0E19\u0E32\u0E17\u0E35").addOption("60", "\u0E17\u0E38\u0E01 1 \u0E0A\u0E31\u0E48\u0E27\u0E42\u0E21\u0E07").setValue(String(this.plugin.settings.autoSyncIntervalMinutes)).onChange(async (value) => {
+        this.plugin.settings.autoSyncIntervalMinutes = Number(value);
+        await this.plugin.saveSettings();
+        this.plugin.configureAutoSyncTimer();
+      })
+    );
+    new import_obsidian4.Setting(containerEl).setName("\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E40\u0E1B\u0E34\u0E14 Obsidian (Sync on Startup)").setDesc("\u0E23\u0E31\u0E19 Two-Way Sync \u0E17\u0E31\u0E19\u0E17\u0E35\u0E2B\u0E25\u0E31\u0E07\u0E40\u0E1B\u0E34\u0E14\u0E42\u0E1B\u0E23\u0E41\u0E01\u0E23\u0E21 Obsidian 3 \u0E27\u0E34\u0E19\u0E32\u0E17\u0E35").addToggle(
+      (toggle) => toggle.setValue(this.plugin.settings.syncOnStartup).onChange(async (value) => {
+        this.plugin.settings.syncOnStartup = value;
+        await this.plugin.saveSettings();
+      })
+    );
+    new import_obsidian4.Setting(containerEl).setName("\u0E41\u0E08\u0E49\u0E07\u0E40\u0E15\u0E37\u0E2D\u0E19\u0E40\u0E21\u0E37\u0E48\u0E2D Auto-Sync \u0E17\u0E33\u0E07\u0E32\u0E19\u0E40\u0E2A\u0E23\u0E47\u0E08 (Notify on Auto-Sync)").setDesc("\u0E40\u0E14\u0E49\u0E07\u0E41\u0E08\u0E49\u0E07\u0E40\u0E15\u0E37\u0E2D\u0E19\u0E2A\u0E23\u0E38\u0E1B\u0E1C\u0E25\u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E17\u0E38\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E23\u0E30\u0E1A\u0E1A\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34\u0E17\u0E33\u0E07\u0E32\u0E19\u0E40\u0E2A\u0E23\u0E47\u0E08\u0E2A\u0E34\u0E49\u0E19").addToggle(
+      (toggle) => toggle.setValue(this.plugin.settings.notifyOnAutoSync).onChange(async (value) => {
+        this.plugin.settings.notifyOnAutoSync = value;
+        await this.plugin.saveSettings();
+      })
+    );
+    new import_obsidian4.Setting(containerEl).setName("\u0E41\u0E2A\u0E14\u0E07\u0E2B\u0E25\u0E2D\u0E14\u0E04\u0E27\u0E32\u0E21\u0E04\u0E37\u0E1A\u0E2B\u0E19\u0E49\u0E32\u0E21\u0E38\u0E21\u0E08\u0E2D\u0E02\u0E13\u0E30\u0E0B\u0E34\u0E07\u0E01\u0E4C (Live Progress Bar Notice)").setDesc("\u0E41\u0E2A\u0E14\u0E07\u0E2B\u0E25\u0E2D\u0E14\u0E40\u0E1B\u0E2D\u0E23\u0E4C\u0E40\u0E0B\u0E47\u0E19\u0E15\u0E4C\u0E41\u0E25\u0E30\u0E0A\u0E37\u0E48\u0E2D\u0E44\u0E1F\u0E25\u0E4C\u0E17\u0E35\u0E48\u0E01\u0E33\u0E25\u0E31\u0E07\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E17\u0E35\u0E48\u0E21\u0E38\u0E21\u0E08\u0E2D\u0E41\u0E1A\u0E1A\u0E40\u0E23\u0E35\u0E22\u0E25\u0E44\u0E17\u0E21\u0E4C\u0E17\u0E31\u0E49\u0E07\u0E15\u0E2D\u0E19\u0E01\u0E14\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E40\u0E2D\u0E07\u0E41\u0E25\u0E30 Auto-Sync").addToggle(
+      (toggle) => toggle.setValue(this.plugin.settings.showLiveProgressNotice).onChange(async (value) => {
+        this.plugin.settings.showLiveProgressNotice = value;
+        await this.plugin.saveSettings();
+      })
+    );
+    new import_obsidian4.Setting(containerEl).setName("\u0E23\u0E32\u0E22\u0E01\u0E32\u0E23\u0E44\u0E1F\u0E25\u0E4C/\u0E42\u0E1F\u0E25\u0E40\u0E14\u0E2D\u0E23\u0E4C\u0E17\u0E35\u0E48\u0E22\u0E01\u0E40\u0E27\u0E49\u0E19\u0E44\u0E21\u0E48\u0E0B\u0E34\u0E07\u0E01\u0E4C (Ignore Patterns)").setDesc("\u0E43\u0E2A\u0E48 1 \u0E23\u0E39\u0E1B\u0E41\u0E1A\u0E1A\u0E15\u0E48\u0E2D\u0E1A\u0E23\u0E23\u0E17\u0E31\u0E14 \u0E23\u0E2D\u0E07\u0E23\u0E31\u0E1A Glob \u0E40\u0E0A\u0E48\u0E19 .git/**, .trash/**, node_modules/**").addTextArea((area) => {
+      area.inputEl.rows = 6;
+      area.inputEl.style.width = "100%";
+      area.inputEl.style.fontFamily = "var(--font-monospace)";
+      area.setValue(this.plugin.settings.ignorePatterns.join("\n")).onChange(async (value) => {
+        this.plugin.settings.ignorePatterns = value.split("\n").map((s) => s.trim()).filter((s) => s.length > 0);
+        await this.plugin.saveSettings();
+      });
+    });
+    new import_obsidian4.Setting(containerEl).setName("\u0E23\u0E35\u0E40\u0E0B\u0E47\u0E15\u0E1B\u0E23\u0E30\u0E27\u0E31\u0E15\u0E34\u0E2A\u0E16\u0E32\u0E19\u0E30\u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C (Reset Sync State Cache)").setDesc("\u0E25\u0E49\u0E32\u0E07\u0E41\u0E04\u0E0A\u0E01\u0E32\u0E23\u0E40\u0E1B\u0E23\u0E35\u0E22\u0E1A\u0E40\u0E17\u0E35\u0E22\u0E1A\u0E44\u0E1F\u0E25\u0E4C (\u0E44\u0E1F\u0E25\u0E4C\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E41\u0E25\u0E30\u0E1A\u0E19 Drive \u0E08\u0E30\u0E44\u0E21\u0E48\u0E16\u0E39\u0E01\u0E25\u0E1A \u0E41\u0E15\u0E48\u0E23\u0E2D\u0E1A\u0E16\u0E31\u0E14\u0E44\u0E1B\u0E08\u0E30\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A\u0E44\u0E1F\u0E25\u0E4C\u0E43\u0E2B\u0E21\u0E48\u0E17\u0E31\u0E49\u0E07\u0E2B\u0E21\u0E14)").addButton(
+      (btn) => btn.setButtonText("\u0E25\u0E49\u0E32\u0E07 Sync State Cache").setWarning().onClick(async () => {
+        this.plugin.settings.syncState = {};
+        this.plugin.settings.rootFolderIdCache = "";
+        await this.plugin.saveSettings();
+        new import_obsidian4.Notice("\u0E25\u0E49\u0E32\u0E07\u0E1B\u0E23\u0E30\u0E27\u0E31\u0E15\u0E34 Sync State \u0E40\u0E23\u0E35\u0E22\u0E1A\u0E23\u0E49\u0E2D\u0E22\u0E41\u0E25\u0E49\u0E27");
+        this.display();
+      })
+    );
+    containerEl.createEl("h3", {
+      text: "4. \u0E1B\u0E23\u0E30\u0E27\u0E31\u0E15\u0E34\u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E23\u0E48\u0E27\u0E21\u0E01\u0E31\u0E19\u0E17\u0E38\u0E01\u0E41\u0E1E\u0E25\u0E15\u0E1F\u0E2D\u0E23\u0E4C\u0E21 (Shared Cloud History \u2014 Desktop & Mobile)"
+    });
+    const historyEntries = shared?.history || [];
+    if (historyEntries.length === 0) {
+      const emptyCard = containerEl.createDiv({ cls: "gdrive-help-card" });
+      emptyCard.textContent = "\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E21\u0E35\u0E1B\u0E23\u0E30\u0E27\u0E31\u0E15\u0E34\u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E23\u0E48\u0E27\u0E21\u0E01\u0E31\u0E19\u0E1A\u0E19 Cloud \u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A Vault \u0E19\u0E35\u0E49 \u0E40\u0E21\u0E37\u0E48\u0E2D\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E40\u0E2A\u0E23\u0E47\u0E08 1 \u0E04\u0E23\u0E31\u0E49\u0E07 \u0E1B\u0E23\u0E30\u0E27\u0E31\u0E15\u0E34\u0E08\u0E32\u0E01\u0E17\u0E31\u0E49\u0E07\u0E04\u0E2D\u0E21\u0E41\u0E25\u0E30\u0E21\u0E37\u0E2D\u0E16\u0E37\u0E2D\u0E08\u0E30\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E21\u0E32\u0E41\u0E2A\u0E14\u0E07\u0E23\u0E48\u0E27\u0E21\u0E01\u0E31\u0E19\u0E17\u0E35\u0E48\u0E19\u0E35\u0E48\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34\u0E04\u0E23\u0E31\u0E1A";
+    } else {
+      const histList = containerEl.createDiv({ cls: "gdrive-history-list" });
+      for (const item of historyEntries) {
+        const card = histList.createDiv({ cls: "gdrive-history-item" });
+        const top = card.createDiv({ cls: "gdrive-history-item-top" });
+        const platformIcon = item.platform === "mobile" ? "\u{1F4F1}" : "\u{1F4BB}";
+        const statusIcon = item.status === "aborted" ? "\u23F9\uFE0F \u0E2B\u0E22\u0E38\u0E14\u0E1E\u0E31\u0E01" : item.status === "error" ? "\u26A0\uFE0F \u0E21\u0E35\u0E02\u0E49\u0E2D\u0E1C\u0E34\u0E14\u0E1E\u0E25\u0E32\u0E14\u0E1A\u0E32\u0E07\u0E44\u0E1F\u0E25\u0E4C" : "\u2705 \u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08";
+        top.createSpan({
+          text: `${platformIcon} ${item.deviceName} \u2014 ${statusIcon}`
+        });
+        top.createSpan({
+          text: formatFullDateTimeThai(item.timestamp),
+          attr: { style: "font-weight: 500; color: var(--text-muted);" }
+        });
+        card.createDiv({
+          cls: "gdrive-history-item-stats",
+          text: `\u2B06\uFE0F \u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14: ${item.uploaded} | \u2B07\uFE0F \u0E14\u0E32\u0E27\u0E19\u0E4C\u0E42\u0E2B\u0E25\u0E14: ${item.downloaded} | \u{1F5D1}\uFE0F \u0E25\u0E1A(\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07/Drive): ${item.deletedLocal}/${item.deletedRemote} | \u26A0\uFE0F \u0E0A\u0E19\u0E01\u0E31\u0E19: ${item.conflicts} | \u23ED\uFE0F \u0E15\u0E23\u0E07\u0E01\u0E31\u0E19\u0E41\u0E25\u0E49\u0E27: ${item.skipped} \u0E44\u0E1F\u0E25\u0E4C`
+        });
+        if (item.changedFiles && item.changedFiles.length > 0) {
+          const details = card.createEl("details", { cls: "gdrive-history-files" });
+          details.createEl("summary", {
+            text: `\u0E14\u0E39\u0E23\u0E32\u0E22\u0E0A\u0E37\u0E48\u0E2D\u0E44\u0E1F\u0E25\u0E4C\u0E17\u0E35\u0E48\u0E21\u0E35\u0E01\u0E32\u0E23\u0E40\u0E1B\u0E25\u0E35\u0E48\u0E22\u0E19\u0E41\u0E1B\u0E25\u0E07 (${item.changedFiles.length} \u0E23\u0E32\u0E22\u0E01\u0E32\u0E23)`,
+            attr: { style: "cursor: pointer; user-select: none;" }
+          });
+          const filePre = details.createDiv({
+            attr: { style: "margin-top: 4px; white-space: pre-wrap;" }
+          });
+          filePre.textContent = item.changedFiles.join("\n");
+        }
+      }
+    }
+    if (this.plugin.lastSyncLogs.length > 0) {
+      containerEl.createEl("h3", { text: "5. \u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E01\u0E32\u0E23\u0E17\u0E33\u0E07\u0E32\u0E19\u0E25\u0E30\u0E40\u0E2D\u0E35\u0E22\u0E14\u0E02\u0E2D\u0E07\u0E23\u0E2D\u0E1A\u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14\u0E1A\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E19\u0E35\u0E49 (Local Debug Log)" });
+      const logBox = containerEl.createDiv({ cls: "gdrive-log-box" });
+      logBox.textContent = this.plugin.lastSyncLogs.join("\n");
+    }
   }
 };
 
@@ -1693,10 +1977,35 @@ var GDriveSyncPlugin = class extends import_obsidian5.Plugin {
     this.statusBarEl = null;
     this.autoSyncIntervalId = null;
     this.progressListeners = /* @__PURE__ */ new Set();
+    this.wakeLockSentinel = null;
+    this.wasHiddenDuringSync = false;
+    this.resumeOnVisiblePending = false;
+  }
+  async acquireWakeLock() {
+    try {
+      const nav = navigator;
+      if (nav?.wakeLock?.request) {
+        this.wakeLockSentinel = await nav.wakeLock.request("screen");
+      }
+    } catch {
+    }
+  }
+  async releaseWakeLock() {
+    try {
+      if (this.wakeLockSentinel) {
+        await this.wakeLockSentinel.release();
+        this.wakeLockSentinel = null;
+      }
+    } catch {
+      this.wakeLockSentinel = null;
+    }
   }
   async onload() {
     await this.loadSettings();
     ensurePersonalPasskey(this.settings);
+    if (!this.settings.deviceName) {
+      this.settings.deviceName = detectDefaultDeviceName();
+    }
     await this.saveSettings();
     this.driveClient = new GoogleDriveClient(
       () => getValidAccessToken(this.settings, () => this.saveSettings())
@@ -1712,12 +2021,18 @@ var GDriveSyncPlugin = class extends import_obsidian5.Plugin {
     });
     if (import_obsidian5.Platform.isDesktopApp) {
       this.statusBarEl = this.addStatusBarItem();
-      this.updateStatusBar("GDrive: \u0E1E\u0E23\u0E49\u0E2D\u0E21\u0E0B\u0E34\u0E07\u0E01\u0E4C");
+      this.refreshIdleStatusBar();
       this.statusBarEl.style.cursor = "pointer";
       this.statusBarEl.setAttr("title", "\u0E04\u0E25\u0E34\u0E01\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E01\u0E31\u0E1A Google Drive \u0E2A\u0E48\u0E27\u0E19\u0E15\u0E31\u0E27\u0E17\u0E31\u0E19\u0E17\u0E35");
       this.statusBarEl.addEventListener("click", () => {
         this.triggerSync(true);
       });
+      const statusRefreshId = window.setInterval(() => {
+        if (!this.isSyncing) {
+          this.refreshIdleStatusBar();
+        }
+      }, 6e4);
+      this.registerInterval(statusRefreshId);
     }
     this.addCommand({
       id: "gdrive-run-two-way-sync",
@@ -1734,6 +2049,13 @@ var GDriveSyncPlugin = class extends import_obsidian5.Plugin {
       }
     });
     this.addCommand({
+      id: "gdrive-refresh-shared-history",
+      name: "\u0E14\u0E36\u0E07\u0E1B\u0E23\u0E30\u0E27\u0E31\u0E15\u0E34\u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14\u0E08\u0E32\u0E01 Cloud (Desktop & Mobile Shared History)",
+      callback: async () => {
+        await this.refreshSharedHistoryFromCloud(false);
+      }
+    });
+    this.addCommand({
       id: "gdrive-propagate-all-vaults",
       name: "\u0E15\u0E34\u0E14\u0E15\u0E31\u0E49\u0E07\u0E41\u0E25\u0E30\u0E41\u0E0A\u0E23\u0E4C\u0E01\u0E32\u0E23\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D Google Drive \u0E44\u0E1B\u0E22\u0E31\u0E07\u0E17\u0E38\u0E01 Vault \u0E43\u0E19\u0E04\u0E2D\u0E21\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E19\u0E35\u0E49",
       callback: async () => {
@@ -1742,13 +2064,37 @@ var GDriveSyncPlugin = class extends import_obsidian5.Plugin {
     });
     this.addSettingTab(new GDriveSyncSettingTab(this.app, this));
     this.configureAutoSyncTimer();
-    if (this.settings.syncOnStartup && hasAuthCredentials(this.settings)) {
-      window.setTimeout(() => {
-        this.triggerSync(false);
-      }, 3500);
+    this.registerDomEvent(document, "visibilitychange", async () => {
+      if (document.visibilityState === "hidden") {
+        if (this.isSyncing) {
+          this.wasHiddenDuringSync = true;
+          await this.saveSettings();
+        }
+      } else if (document.visibilityState === "visible") {
+        if (this.isSyncing) {
+          await this.acquireWakeLock();
+        } else if (this.resumeOnVisiblePending) {
+          this.resumeOnVisiblePending = false;
+          new import_obsidian5.Notice("\u{1F4F1} \u0E40\u0E1B\u0E34\u0E14\u0E2B\u0E19\u0E49\u0E32\u0E08\u0E2D\u0E01\u0E25\u0E31\u0E1A\u0E21\u0E32\u0E41\u0E25\u0E49\u0E27: \u0E01\u0E33\u0E25\u0E31\u0E07\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E15\u0E48\u0E2D\u0E08\u0E32\u0E01\u0E08\u0E38\u0E14\u0E17\u0E35\u0E48\u0E04\u0E49\u0E32\u0E07\u0E44\u0E27\u0E49\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34...");
+          window.setTimeout(() => {
+            if (!this.isSyncing) {
+              this.triggerSync(true);
+            }
+          }, 1500);
+        }
+      }
+    });
+    if (hasAuthCredentials(this.settings)) {
+      window.setTimeout(async () => {
+        await this.refreshSharedHistoryFromCloud(true);
+        if (this.settings.syncOnStartup) {
+          await this.triggerSync(false);
+        }
+      }, 2500);
     }
   }
   onunload() {
+    this.releaseWakeLock();
     if (this.autoSyncIntervalId !== null) {
       window.clearInterval(this.autoSyncIntervalId);
       this.autoSyncIntervalId = null;
@@ -1780,6 +2126,48 @@ var GDriveSyncPlugin = class extends import_obsidian5.Plugin {
       this.statusBarEl.setText(text);
     }
   }
+  refreshIdleStatusBar() {
+    if (!this.statusBarEl || this.isSyncing) return;
+    const shared = this.settings.sharedMetadata;
+    const latestTime = Math.max(this.settings.lastSyncTime || 0, shared?.lastSyncTime || 0);
+    if (latestTime <= 0) {
+      this.updateStatusBar("GDrive: \u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E40\u0E04\u0E22\u0E0B\u0E34\u0E07\u0E01\u0E4C");
+      return;
+    }
+    const timeStr = new Date(latestTime).toLocaleTimeString("th-TH", {
+      hour: "2-digit",
+      minute: "2-digit"
+    });
+    const relStr = formatRelativeTimeThai(latestTime);
+    const deviceLabel = shared && shared.lastSyncTime >= this.settings.lastSyncTime ? ` \u2022 ${shared.lastSyncPlatform === "mobile" ? "\u{1F4F1}" : "\u{1F4BB}"}${shared.lastSyncDevice}` : "";
+    this.updateStatusBar(`GDrive: \u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14 ${timeStr} (${relStr}${deviceLabel})`);
+  }
+  async refreshSharedHistoryFromCloud(silent = true) {
+    if (!hasAuthCredentials(this.settings) || this.isSyncing) return;
+    try {
+      const meta = await this.syncEngine.fetchLatestSharedHistory();
+      this.refreshIdleStatusBar();
+      if (!silent) {
+        if (meta && meta.lastSyncTime > 0) {
+          const timeStr = new Date(meta.lastSyncTime).toLocaleString("th-TH");
+          new import_obsidian5.Notice(
+            `\u{1F310} \u0E1B\u0E23\u0E30\u0E27\u0E31\u0E15\u0E34\u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14\u0E08\u0E32\u0E01 Cloud:
+\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E40\u0E21\u0E37\u0E48\u0E2D ${timeStr} (${formatRelativeTimeThai(
+              meta.lastSyncTime
+            )})
+\u0E42\u0E14\u0E22\u0E2D\u0E38\u0E1B\u0E01\u0E23\u0E13\u0E4C: ${meta.lastSyncPlatform === "mobile" ? "\u{1F4F1}" : "\u{1F4BB}"} ${meta.lastSyncDevice}`,
+            6e3
+          );
+        } else {
+          new import_obsidian5.Notice("\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E21\u0E35\u0E1B\u0E23\u0E30\u0E27\u0E31\u0E15\u0E34\u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E1A\u0E19 Cloud \u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A Vault \u0E19\u0E35\u0E49");
+        }
+      }
+    } catch (err) {
+      if (!silent) {
+        new import_obsidian5.Notice(`\u0E14\u0E36\u0E07\u0E1B\u0E23\u0E30\u0E27\u0E31\u0E15\u0E34\u0E08\u0E32\u0E01 Cloud \u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08: ${err?.message || err}`);
+      }
+    }
+  }
   configureAutoSyncTimer() {
     if (this.autoSyncIntervalId !== null) {
       window.clearInterval(this.autoSyncIntervalId);
@@ -1808,6 +2196,9 @@ var GDriveSyncPlugin = class extends import_obsidian5.Plugin {
       return;
     }
     this.isSyncing = true;
+    this.wasHiddenDuringSync = false;
+    this.resumeOnVisiblePending = false;
+    await this.acquireWakeLock();
     this.updateStatusBar("GDrive: \u0E01\u0E33\u0E25\u0E31\u0E07\u0E0B\u0E34\u0E07\u0E01\u0E4C 0%...");
     let liveNotice = null;
     if (isManual || this.settings.showLiveProgressNotice) {
@@ -1826,16 +2217,19 @@ var GDriveSyncPlugin = class extends import_obsidian5.Plugin {
         }
       });
       this.lastSyncLogs = result.logs;
-      const timeStr = (/* @__PURE__ */ new Date()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      this.updateStatusBar(
-        result.aborted ? `GDrive: \u0E2B\u0E22\u0E38\u0E14\u0E1E\u0E31\u0E01\u0E40\u0E21\u0E37\u0E48\u0E2D ${timeStr}` : `GDrive: \u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E41\u0E25\u0E49\u0E27 ${timeStr}`
-      );
+      const timeStr = (/* @__PURE__ */ new Date()).toLocaleTimeString("th-TH", { hour: "2-digit", minute: "2-digit" });
       liveNotice?.close();
       liveNotice = null;
+      this.isSyncing = false;
       this.emitProgress(null);
+      this.refreshIdleStatusBar();
+      if ((result.aborted || result.errors.length > 0) && (document.visibilityState === "hidden" || this.wasHiddenDuringSync)) {
+        this.resumeOnVisiblePending = true;
+      }
       const shouldNotifyCompletion = isManual || this.settings.notifyOnAutoSync || result.errors.length > 0;
       if (shouldNotifyCompletion) {
-        const prefix = result.aborted ? `\u23F9\uFE0F \u0E2B\u0E22\u0E38\u0E14\u0E1E\u0E31\u0E01\u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C Google Drive (\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E04\u0E27\u0E32\u0E21\u0E04\u0E37\u0E1A\u0E2B\u0E19\u0E49\u0E32\u0E41\u0E25\u0E49\u0E27)` : isManual ? `\u2705 Google Drive Sync \u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08! (${timeStr})` : `\u{1F504} Auto-Sync Google Drive \u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08\u0E41\u0E25\u0E49\u0E27! (${timeStr})`;
+        const deviceName = this.settings.deviceName || detectDefaultDeviceName();
+        const prefix = result.aborted ? `\u23F9\uFE0F \u0E2B\u0E22\u0E38\u0E14\u0E1E\u0E31\u0E01\u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C Google Drive (${timeStr})` : isManual ? `\u2705 Google Drive Sync \u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08! (${timeStr} \u2022 ${deviceName})` : `\u{1F504} Auto-Sync Google Drive \u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08\u0E41\u0E25\u0E49\u0E27! (${timeStr} \u2022 ${deviceName})`;
         const errPart = result.errors.length > 0 ? ` | \u274C \u0E1C\u0E34\u0E14\u0E1E\u0E25\u0E32\u0E14: ${result.errors.length}` : "";
         new import_obsidian5.Notice(
           `${prefix}
@@ -1846,14 +2240,20 @@ var GDriveSyncPlugin = class extends import_obsidian5.Plugin {
     } catch (err) {
       liveNotice?.close();
       liveNotice = null;
+      this.isSyncing = false;
       this.emitProgress(null);
+      if (document.visibilityState === "hidden" || this.wasHiddenDuringSync) {
+        this.resumeOnVisiblePending = true;
+      }
       const msg = err?.message || String(err);
       this.lastSyncLogs.push(`[ERROR] ${msg}`);
       this.updateStatusBar("GDrive: \u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E1C\u0E34\u0E14\u0E1E\u0E25\u0E32\u0E14");
       new import_obsidian5.Notice(`\u274C Google Drive Sync \u0E25\u0E49\u0E21\u0E40\u0E2B\u0E25\u0E27: ${msg}`, 8e3);
     } finally {
+      await this.releaseWakeLock();
       this.isSyncing = false;
       this.emitProgress(null);
+      this.refreshIdleStatusBar();
     }
   }
   async propagateToAllDesktopVaults() {

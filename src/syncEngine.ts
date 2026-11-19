@@ -1,13 +1,27 @@
-import { App, normalizePath, TFile } from "obsidian";
+import { App, normalizePath, Platform, TFile } from "obsidian";
 import { GoogleDriveClient } from "./driveClient";
 import { md5ArrayBuffer } from "./md5";
 import {
   GDriveSyncSettings,
   RemoteFileEntry,
+  SHARED_HISTORY_FILENAME,
+  SharedSyncHistoryEntry,
+  SharedSyncMetadata,
   SyncFileRecord,
   SyncProgressState,
   SyncResultSummary,
 } from "./types";
+
+export function detectDefaultDeviceName(): string {
+  if (Platform.isDesktopApp) {
+    if (Platform.isWin) return "Desktop (Windows)";
+    if (Platform.isMacOS) return "Desktop (macOS)";
+    return "Desktop (Linux)";
+  }
+  if (Platform.isIosApp) return "Mobile (iOS / iPad)";
+  if (Platform.isAndroidApp) return "Mobile (Android)";
+  return "Mobile Device";
+}
 
 function globToRegExp(glob: string): RegExp {
   const normalized = glob.trim().replace(/\\/g, "/");
@@ -92,6 +106,9 @@ export class SyncEngine {
 
   private isIgnored(relativePath: string, matchers: RegExp[]): boolean {
     const clean = relativePath.replace(/\\/g, "/");
+    if (clean === SHARED_HISTORY_FILENAME || clean.endsWith(`/${SHARED_HISTORY_FILENAME}`)) {
+      return true;
+    }
     return matchers.some((rx) => rx.test(clean));
   }
 
@@ -124,6 +141,86 @@ export class SyncEngine {
     return md5ArrayBuffer(buf);
   }
 
+  public async fetchLatestSharedHistory(): Promise<SharedSyncMetadata | null> {
+    const settings = this.getSettings();
+    const vaultName = (settings.vaultFolderName || this.app.vault.getName()).trim();
+    const vaultRootId =
+      settings.rootFolderIdCache ||
+      (await this.drive.ensureVaultRootFolder(settings.remoteRootFolder, vaultName));
+    settings.rootFolderIdCache = vaultRootId;
+
+    const { fileId, metadata } = await this.drive.readSharedHistory(vaultRootId);
+    if (fileId) {
+      settings.sharedHistoryFileId = fileId;
+    }
+    if (metadata) {
+      settings.sharedMetadata = metadata;
+      await this.saveSettings();
+    }
+    return metadata;
+  }
+
+  private async recordSharedSyncHistory(
+    vaultRootId: string,
+    vaultName: string,
+    summary: SyncResultSummary,
+    timestamp: number
+  ): Promise<void> {
+    const settings = this.getSettings();
+    const deviceName = (settings.deviceName || detectDefaultDeviceName()).trim();
+    const platform: "desktop" | "mobile" = Platform.isDesktopApp ? "desktop" : "mobile";
+    const status: "success" | "aborted" | "error" = summary.aborted
+      ? "aborted"
+      : summary.errors.length > 0
+      ? "error"
+      : "success";
+
+    try {
+      const { fileId, metadata: existing } = await this.drive.readSharedHistory(vaultRootId);
+      const prevHistory = existing?.history && Array.isArray(existing.history) ? existing.history : [];
+
+      const entry: SharedSyncHistoryEntry = {
+        id: `${timestamp}-${Math.random().toString(36).slice(2, 7)}`,
+        timestamp,
+        deviceName,
+        platform,
+        vaultName,
+        uploaded: summary.uploaded,
+        downloaded: summary.downloaded,
+        deletedLocal: summary.deletedLocal,
+        deletedRemote: summary.deletedRemote,
+        conflicts: summary.conflicts,
+        skipped: summary.skipped,
+        status,
+        changedFiles: summary.changedFiles.slice(0, 40),
+      };
+
+      const newMetadata: SharedSyncMetadata = {
+        version: 1,
+        vaultName,
+        lastSyncTime: timestamp,
+        lastSyncDevice: deviceName,
+        lastSyncPlatform: platform,
+        lastSyncStatus: status,
+        lastUploaded: summary.uploaded,
+        lastDownloaded: summary.downloaded,
+        lastSkipped: summary.skipped,
+        lastConflicts: summary.conflicts,
+        history: [entry, ...prevHistory].slice(0, 30),
+      };
+
+      const savedFileId = await this.drive.writeSharedHistory(
+        vaultRootId,
+        newMetadata,
+        fileId || settings.sharedHistoryFileId || undefined
+      );
+      settings.sharedHistoryFileId = savedFileId;
+      settings.sharedMetadata = newMetadata;
+    } catch {
+      // Non-fatal if writing shared metadata fails
+    }
+  }
+
   public async runTwoWaySync(
     onProgress?: (state: SyncProgressState) => void
   ): Promise<SyncResultSummary> {
@@ -137,6 +234,7 @@ export class SyncEngine {
       conflicts: 0,
       skipped: 0,
       aborted: false,
+      changedFiles: [],
       errors: [],
       logs: [],
     };
@@ -191,6 +289,14 @@ export class SyncEngine {
         );
       }
     );
+
+    // Extract shared history file ID if present on remote, and remove from file sync map
+    const sharedHistRemote = remoteMap.get(SHARED_HISTORY_FILENAME);
+    if (sharedHistRemote) {
+      settings.sharedHistoryFileId = sharedHistRemote.id;
+      remoteMap.delete(SHARED_HISTORY_FILENAME);
+    }
+
     log(`พบไฟล์บน Google Drive จำนวน ${remoteMap.size} ไฟล์`);
 
     emit("scan-local", 15, 100, "", "กำลังสแกนไฟล์ในเครื่อง...");
@@ -221,6 +327,28 @@ export class SyncEngine {
     const total = sortedPaths.length;
     let processed = 0;
     let changesSinceCheckpoint = 0;
+    let consecutiveErrors = 0;
+
+    const withRetry = async <T>(fn: () => Promise<T>, label: string): Promise<T> => {
+      let lastErr: any;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          return await fn();
+        } catch (err: any) {
+          lastErr = err;
+          if (this.abortRequested || attempt === 3) break;
+          emit(
+            "syncing",
+            processed,
+            total,
+            `🔄 เน็ตสะดุด กำลังลองใหม่ครั้งที่ ${attempt}/2: ${label}`,
+            `กำลังลองเชื่อมต่อใหม่ (${processed}/${total})`
+          );
+          await new Promise((r) => setTimeout(r, attempt * 1500));
+        }
+      }
+      throw lastErr;
+    };
 
     for (const path of sortedPaths) {
       if (this.abortRequested) {
@@ -234,13 +362,7 @@ export class SyncEngine {
       const remoteEntry = remoteMap.get(path);
       const stateRecord = settings.syncState[path];
 
-      emit(
-        "syncing",
-        processed,
-        total,
-        path,
-        `กำลังซิงก์ (${processed}/${total})`
-      );
+      emit("syncing", processed, total, path, `กำลังซิงก์ (${processed}/${total})`);
 
       try {
         if (localFile && remoteEntry) {
@@ -255,6 +377,7 @@ export class SyncEngine {
               remoteMtime: remoteEntry.mtime,
             };
             summary.skipped++;
+            consecutiveErrors = 0;
             continue;
           }
 
@@ -264,7 +387,10 @@ export class SyncEngine {
           if (localChanged && !remoteChanged) {
             emit("syncing", processed, total, `⬆️ อัปโหลด: ${path}`, `กำลังอัปโหลด (${processed}/${total})`);
             const content = await this.app.vault.readBinary(localFile);
-            const up = await this.drive.uploadFile(vaultRootId, path, content, remoteEntry.id);
+            const up = await withRetry(
+              () => this.drive.uploadFile(vaultRootId, path, content, remoteEntry.id),
+              path
+            );
             settings.syncState[path] = {
               fileId: up.id,
               md5: up.md5 || localMd5,
@@ -272,11 +398,12 @@ export class SyncEngine {
               remoteMtime: up.mtime,
             };
             summary.uploaded++;
+            summary.changedFiles.push(`⬆️ ${path}`);
             changesSinceCheckpoint++;
             log(`⬆️ อัปเดตขึ้น Drive: ${path}`);
           } else if (!localChanged && remoteChanged) {
             emit("syncing", processed, total, `⬇️ ดาวน์โหลด: ${path}`, `กำลังดาวน์โหลด (${processed}/${total})`);
-            const buf = await this.drive.downloadFile(remoteEntry.id);
+            const buf = await withRetry(() => this.drive.downloadFile(remoteEntry.id), path);
             await this.app.vault.modifyBinary(localFile, buf);
             const updatedStat = await this.app.vault.adapter.stat(normalizePath(path));
             settings.syncState[path] = {
@@ -286,20 +413,26 @@ export class SyncEngine {
               remoteMtime: remoteEntry.mtime,
             };
             summary.downloaded++;
+            summary.changedFiles.push(`⬇️ ${path}`);
             changesSinceCheckpoint++;
             log(`⬇️ ดาวน์โหลดอัปเดตลงเครื่อง: ${path}`);
           } else {
             emit("syncing", processed, total, `⚠️ แก้ชนกัน: ${path}`, `กำลังจัดการ Conflict (${processed}/${total})`);
-            await this.resolveConflict(
-              vaultRootId,
-              path,
-              localFile,
-              localMd5,
-              remoteEntry,
-              settings,
-              summary,
-              log
+            await withRetry(
+              () =>
+                this.resolveConflict(
+                  vaultRootId,
+                  path,
+                  localFile,
+                  localMd5,
+                  remoteEntry,
+                  settings,
+                  summary,
+                  log
+                ),
+              path
             );
+            summary.changedFiles.push(`⚠️ ${path}`);
             changesSinceCheckpoint++;
           }
         } else if (localFile && !remoteEntry) {
@@ -310,12 +443,13 @@ export class SyncEngine {
             await this.app.vault.trash(localFile, true);
             delete settings.syncState[path];
             summary.deletedLocal++;
+            summary.changedFiles.push(`🗑️(เครื่อง) ${path}`);
             changesSinceCheckpoint++;
             log(`🗑️ ย้ายลงถังขยะในเครื่อง (ถูกลบบน Drive): ${path}`);
           } else {
             emit("syncing", processed, total, `⬆️ อัปโหลดใหม่: ${path}`, `กำลังอัปโหลด (${processed}/${total})`);
             const content = await this.app.vault.readBinary(localFile);
-            const up = await this.drive.uploadFile(vaultRootId, path, content);
+            const up = await withRetry(() => this.drive.uploadFile(vaultRootId, path, content), path);
             settings.syncState[path] = {
               fileId: up.id,
               md5: up.md5 || localMd5,
@@ -323,20 +457,22 @@ export class SyncEngine {
               remoteMtime: up.mtime,
             };
             summary.uploaded++;
+            summary.changedFiles.push(`⬆️ ${path}`);
             changesSinceCheckpoint++;
             log(`⬆️ อัปโหลดไฟล์ใหม่ขึ้น Drive: ${path}`);
           }
         } else if (!localFile && remoteEntry) {
           // CASE C: Exists ONLY on Remote
           if (stateRecord && remoteEntry.md5 === stateRecord.md5 && settings.syncDeletions) {
-            await this.drive.trashFile(remoteEntry.id);
+            await withRetry(() => this.drive.trashFile(remoteEntry.id), path);
             delete settings.syncState[path];
             summary.deletedRemote++;
+            summary.changedFiles.push(`🗑️(Drive) ${path}`);
             changesSinceCheckpoint++;
             log(`🗑️ ย้ายไฟล์บน Drive ลงถังขยะ (ถูกลบในเครื่อง): ${path}`);
           } else {
             emit("syncing", processed, total, `⬇️ ดาวน์โหลดใหม่: ${path}`, `กำลังดาวน์โหลด (${processed}/${total})`);
-            const buf = await this.drive.downloadFile(remoteEntry.id);
+            const buf = await withRetry(() => this.drive.downloadFile(remoteEntry.id), path);
             await this.ensureLocalParentFolder(path);
             const normPath = normalizePath(path);
             await this.app.vault.adapter.writeBinary(normPath, buf);
@@ -348,6 +484,7 @@ export class SyncEngine {
               remoteMtime: remoteEntry.mtime,
             };
             summary.downloaded++;
+            summary.changedFiles.push(`⬇️ ${path}`);
             changesSinceCheckpoint++;
             log(`⬇️ ดาวน์โหลดไฟล์ใหม่จาก Drive: ${path}`);
           }
@@ -355,19 +492,43 @@ export class SyncEngine {
           delete settings.syncState[path];
         }
 
-        // Save checkpoint every 5 changed files so progress is never lost
+        consecutiveErrors = 0;
+
         if (changesSinceCheckpoint >= 5) {
           await this.saveSettings();
           changesSinceCheckpoint = 0;
         }
       } catch (err: any) {
+        consecutiveErrors++;
         const errMsg = `${path}: ${err?.message || err}`;
         summary.errors.push(errMsg);
         log(`❌ ข้อผิดพลาดที่ ${errMsg}`);
+
+        // Save progress immediately whenever an error occurs
+        await this.saveSettings();
+        changesSinceCheckpoint = 0;
+
+        if (consecutiveErrors >= 3) {
+          summary.aborted = true;
+          log(
+            `⚠️ อินเทอร์เน็ตอาจหลุดการเชื่อมต่อ (ล้มเหลวติดต่อกัน 3 ไฟล์) — ระบบบันทึกความคืบหน้าที่ซิงก์เสร็จแล้วทั้งหมดไว้เรียบร้อย เมื่อเน็ตกลับมาสามารถกด Sync ต่อจากจุดเดิมได้ทันที`
+          );
+          break;
+        }
       }
     }
 
-    settings.lastSyncTime = Date.now();
+    const finishedAt = Date.now();
+    settings.lastSyncTime = finishedAt;
+
+    emit(
+      "syncing",
+      processed,
+      total,
+      SHARED_HISTORY_FILENAME,
+      "กำลังบันทึกประวัติการซิงก์ร่วมกันบน Cloud (Desktop & Mobile)..."
+    );
+    await this.recordSharedSyncHistory(vaultRootId, vaultName, summary, finishedAt);
     await this.saveSettings();
 
     emit(
@@ -434,7 +595,6 @@ export class SyncEngine {
       return;
     }
 
-    // Default: "keep-both"
     const conflictPath = buildConflictPath(path);
     const remoteBuf = await this.drive.downloadFile(remoteEntry.id);
     await this.ensureLocalParentFolder(conflictPath);

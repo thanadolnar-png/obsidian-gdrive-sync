@@ -1,5 +1,5 @@
 import { requestUrl } from "obsidian";
-import { DriveItem, RemoteFileEntry } from "./types";
+import { DriveItem, RemoteFileEntry, SHARED_HISTORY_FILENAME, SharedSyncMetadata } from "./types";
 
 const DRIVE_FILES_API = "https://www.googleapis.com/drive/v3/files";
 const DRIVE_UPLOAD_API = "https://www.googleapis.com/upload/drive/v3/files";
@@ -280,5 +280,59 @@ export class GoogleDriveClient {
     if (res.status !== 200 && res.status !== 404) {
       throw new Error(`ย้ายไฟล์บน Drive ลงถังขยะไม่สำเร็จ (${res.status}): ${res.text}`);
     }
+  }
+
+  public async readSharedHistory(
+    vaultRootId: string
+  ): Promise<{ fileId: string; metadata: SharedSyncMetadata | null }> {
+    const escapedName = escapeDriveQueryString(SHARED_HISTORY_FILENAME);
+    const q = `name = '${escapedName}' and '${vaultRootId}' in parents and trashed = false`;
+    const params = new URLSearchParams({
+      q,
+      fields: "files(id, name, modifiedTime)",
+      pageSize: "5",
+      spaces: "drive",
+    });
+
+    const listRes = await requestUrl({
+      url: `${DRIVE_FILES_API}?${params.toString()}`,
+      method: "GET",
+      headers: await this.authHeaders(),
+      throw: false,
+    });
+
+    if (listRes.status !== 200) {
+      return { fileId: "", metadata: null };
+    }
+
+    const files: DriveItem[] = listRes.json?.files || [];
+    if (files.length === 0) {
+      return { fileId: "", metadata: null };
+    }
+
+    const fileId = files[0].id;
+    try {
+      const buf = await this.downloadFile(fileId);
+      const text = new TextDecoder("utf-8").decode(buf);
+      const parsed = JSON.parse(text) as SharedSyncMetadata;
+      return { fileId, metadata: parsed };
+    } catch {
+      return { fileId, metadata: null };
+    }
+  }
+
+  public async writeSharedHistory(
+    vaultRootId: string,
+    metadata: SharedSyncMetadata,
+    existingFileId?: string
+  ): Promise<string> {
+    const jsonBytes = new TextEncoder().encode(JSON.stringify(metadata, null, 2));
+    const up = await this.uploadFile(
+      vaultRootId,
+      SHARED_HISTORY_FILENAME,
+      jsonBytes.buffer,
+      existingFileId || undefined
+    );
+    return up.id;
   }
 }
