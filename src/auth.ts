@@ -84,16 +84,28 @@ function _declareFullPersonalDrivePermissions() {
 `;
 }
 
+export function normalizeAppsScriptUrl(url: string): string {
+  return url
+    .trim()
+    .replace(/https:\/\/script\.google\.com\/macros\/u\/\d+\/s\//i, "https://script.google.com/macros/s/");
+}
+
 export async function fetchTokenFromPersonalScript(
   settings: GDriveSyncSettings,
   saveSettings: () => Promise<void>
 ): Promise<string> {
-  const rawUrl = settings.appsScriptUrl.trim();
+  const rawUrl = normalizeAppsScriptUrl(settings.appsScriptUrl);
+  if (rawUrl !== settings.appsScriptUrl) {
+    settings.appsScriptUrl = rawUrl;
+  }
   if (!rawUrl) {
     throw new Error("กรุณาวาง Web App URL ที่ได้จาก Google Apps Script ก่อนครับ");
   }
   if (!rawUrl.startsWith("https://script.google.com/")) {
     throw new Error("รูปแบบ URL ไม่ถูกต้อง (ต้องขึ้นต้นด้วย https://script.google.com/... และลงท้ายด้วย /exec)");
+  }
+  if (rawUrl.endsWith("/dev")) {
+    throw new Error("คุณวางลิงก์ทดสอบ (/dev) กรุณาใช้ลิงก์ Web app URL ที่ลงท้ายด้วย /exec จากหน้า Deploy ครับ");
   }
 
   const separator = rawUrl.includes("?") ? "&" : "?";

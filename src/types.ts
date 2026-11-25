@@ -161,7 +161,7 @@ export function shouldTraverseRemoteFolder(folderRelPath: string, settings: GDri
 
 export function isAuthConnected(settings: GDriveSyncSettings): boolean {
   if (settings.authMode === "personal-script") {
-    return Boolean(settings.appsScriptUrl.trim() && settings.accessToken);
+    return Boolean(settings.appsScriptUrl.trim() && settings.appsScriptPasskey.trim() && (settings.accessToken || settings.connectedEmail));
   }
   return Boolean(settings.refreshToken);
 }

@@ -102,13 +102,22 @@ function _declareFullPersonalDrivePermissions() {
 }
 `;
 }
+function normalizeAppsScriptUrl(url) {
+  return url.trim().replace(/https:\/\/script\.google\.com\/macros\/u\/\d+\/s\//i, "https://script.google.com/macros/s/");
+}
 async function fetchTokenFromPersonalScript(settings, saveSettings) {
-  const rawUrl = settings.appsScriptUrl.trim();
+  const rawUrl = normalizeAppsScriptUrl(settings.appsScriptUrl);
+  if (rawUrl !== settings.appsScriptUrl) {
+    settings.appsScriptUrl = rawUrl;
+  }
   if (!rawUrl) {
     throw new Error("\u0E01\u0E23\u0E38\u0E13\u0E32\u0E27\u0E32\u0E07 Web App URL \u0E17\u0E35\u0E48\u0E44\u0E14\u0E49\u0E08\u0E32\u0E01 Google Apps Script \u0E01\u0E48\u0E2D\u0E19\u0E04\u0E23\u0E31\u0E1A");
   }
   if (!rawUrl.startsWith("https://script.google.com/")) {
     throw new Error("\u0E23\u0E39\u0E1B\u0E41\u0E1A\u0E1A URL \u0E44\u0E21\u0E48\u0E16\u0E39\u0E01\u0E15\u0E49\u0E2D\u0E07 (\u0E15\u0E49\u0E2D\u0E07\u0E02\u0E36\u0E49\u0E19\u0E15\u0E49\u0E19\u0E14\u0E49\u0E27\u0E22 https://script.google.com/... \u0E41\u0E25\u0E30\u0E25\u0E07\u0E17\u0E49\u0E32\u0E22\u0E14\u0E49\u0E27\u0E22 /exec)");
+  }
+  if (rawUrl.endsWith("/dev")) {
+    throw new Error("\u0E04\u0E38\u0E13\u0E27\u0E32\u0E07\u0E25\u0E34\u0E07\u0E01\u0E4C\u0E17\u0E14\u0E2A\u0E2D\u0E1A (/dev) \u0E01\u0E23\u0E38\u0E13\u0E32\u0E43\u0E0A\u0E49\u0E25\u0E34\u0E07\u0E01\u0E4C Web app URL \u0E17\u0E35\u0E48\u0E25\u0E07\u0E17\u0E49\u0E32\u0E22\u0E14\u0E49\u0E27\u0E22 /exec \u0E08\u0E32\u0E01\u0E2B\u0E19\u0E49\u0E32 Deploy \u0E04\u0E23\u0E31\u0E1A");
   }
   const separator = rawUrl.includes("?") ? "&" : "?";
   const fullUrl = `${rawUrl}${separator}passkey=${encodeURIComponent(settings.appsScriptPasskey.trim())}`;
@@ -440,7 +449,7 @@ function shouldTraverseRemoteFolder(folderRelPath, settings) {
 }
 function isAuthConnected(settings) {
   if (settings.authMode === "personal-script") {
-    return Boolean(settings.appsScriptUrl.trim() && settings.accessToken);
+    return Boolean(settings.appsScriptUrl.trim() && settings.appsScriptPasskey.trim() && (settings.accessToken || settings.connectedEmail));
   }
   return Boolean(settings.refreshToken);
 }
@@ -1817,7 +1826,7 @@ var GDriveSyncSettingTab = class extends import_obsidian4.PluginSettingTab {
       );
       new import_obsidian4.Setting(containerEl).setClass("gdrive-stacked-setting").setName("\u0E02\u0E31\u0E49\u0E19\u0E17\u0E35\u0E48 3: \u0E27\u0E32\u0E07\u0E25\u0E34\u0E07\u0E01\u0E4C Web App URL \u0E08\u0E32\u0E01 Google Apps Script").setDesc("\u0E25\u0E34\u0E07\u0E01\u0E4C\u0E17\u0E35\u0E48\u0E02\u0E36\u0E49\u0E19\u0E15\u0E49\u0E19\u0E14\u0E49\u0E27\u0E22 https://script.google.com/macros/s/... \u0E41\u0E25\u0E30\u0E25\u0E07\u0E17\u0E49\u0E32\u0E22\u0E14\u0E49\u0E27\u0E22 /exec").addText((text) => {
         text.setPlaceholder("https://script.google.com/macros/s/.../exec").setValue(this.plugin.settings.appsScriptUrl).onChange(async (value) => {
-          this.plugin.settings.appsScriptUrl = value.trim();
+          this.plugin.settings.appsScriptUrl = normalizeAppsScriptUrl(value);
           await this.plugin.saveSettings();
         });
       }).addButton(

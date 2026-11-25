@@ -7,6 +7,7 @@ import {
   generatePersonalAppsScriptCode,
   importAuthBundle,
   LOOPBACK_REDIRECT_URI,
+  normalizeAppsScriptUrl,
   startDesktopLoopbackAuth,
 } from "./auth";
 import GDriveSyncPlugin from "./main";
@@ -417,7 +418,7 @@ export class GDriveSyncSettingTab extends PluginSettingTab {
             .setPlaceholder("https://script.google.com/macros/s/.../exec")
             .setValue(this.plugin.settings.appsScriptUrl)
             .onChange(async (value) => {
-              this.plugin.settings.appsScriptUrl = value.trim();
+              this.plugin.settings.appsScriptUrl = normalizeAppsScriptUrl(value);
               await this.plugin.saveSettings();
             });
         })
