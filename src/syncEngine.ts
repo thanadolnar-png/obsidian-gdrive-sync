@@ -9,6 +9,7 @@ import {
   SharedSyncHistoryEntry,
   SharedSyncMetadata,
   shouldTraverseRemoteFolder,
+  SyncDirectionMode,
   SyncFileRecord,
   SyncProgressState,
   SyncResultSummary,
@@ -257,10 +258,12 @@ export class SyncEngine {
   }
 
   public async runTwoWaySync(
-    onProgress?: (state: SyncProgressState) => void
+    onProgress?: (state: SyncProgressState) => void,
+    overrideDirection?: SyncDirectionMode
   ): Promise<SyncResultSummary> {
     this.abortRequested = false;
     const settings = this.getSettings();
+    const direction: SyncDirectionMode = overrideDirection || settings.syncDirectionMode || "two-way";
     const summary: SyncResultSummary = {
       uploaded: 0,
       downloaded: 0,
@@ -314,9 +317,16 @@ export class SyncEngine {
       );
     }
 
+    const directionLabel =
+      direction === "push-mirror"
+        ? "⬆️ ยึดเครื่องนี้เป็นหลัก (Push Local -> Drive)"
+        : direction === "pull-mirror"
+        ? "⬇️ ยึด Google Drive เป็นหลัก (Pull Drive -> Local)"
+        : "🔄 ซิงก์ 2 ทาง (Two-Way Sync)";
+
     emit("prepare", 0, 100, "", `กำลังเตรียมโฟลเดอร์ "${vaultName}" บน Google Drive...`);
     log(
-      `เริ่มต้น Two-Way Sync สำหรับ Vault: "${vaultName}" (${
+      `เริ่มต้น ${directionLabel} สำหรับ Vault: "${vaultName}" (${
         settings.syncScopeMode === "selected"
           ? `โหมดเลือกเฉพาะโฟลเดอร์: ${settings.selectedFolders.join(", ") || "(เฉพาะไฟล์หน้าแรก)"}`
           : "โหมดซิงก์ทั้งหมด"
@@ -439,7 +449,12 @@ export class SyncEngine {
           const localChanged = !stateRecord || localMd5 !== stateRecord.md5;
           const remoteChanged = !stateRecord || remoteEntry.md5 !== stateRecord.md5;
 
-          if (localChanged && !remoteChanged) {
+          const shouldPush =
+            direction === "push-mirror" || (direction === "two-way" && localChanged && !remoteChanged);
+          const shouldPull =
+            direction === "pull-mirror" || (direction === "two-way" && !localChanged && remoteChanged);
+
+          if (shouldPush) {
             emit("syncing", processed, total, `⬆️ อัปโหลด: ${path}`, `กำลังอัปโหลด (${processed}/${total})`);
             const content = await this.app.vault.readBinary(localFile);
             const up = await withRetry(
@@ -456,7 +471,7 @@ export class SyncEngine {
             summary.changedFiles.push(`⬆️ ${path}`);
             changesSinceCheckpoint++;
             log(`⬆️ อัปเดตขึ้น Drive: ${path}`);
-          } else if (!localChanged && remoteChanged) {
+          } else if (shouldPull) {
             emit("syncing", processed, total, `⬇️ ดาวน์โหลด: ${path}`, `กำลังดาวน์โหลด (${processed}/${total})`);
             const buf = await withRetry(() => this.drive.downloadFile(remoteEntry.id), path);
             await this.app.vault.modifyBinary(localFile, buf);
@@ -494,13 +509,21 @@ export class SyncEngine {
           // CASE B: Exists ONLY on Local
           const localMd5 = await this.getLocalMd5(localFile, stateRecord);
 
-          if (stateRecord && localMd5 === stateRecord.md5 && settings.syncDeletions) {
+          const shouldTrashLocal =
+            direction === "pull-mirror" ||
+            (direction === "two-way" && stateRecord && localMd5 === stateRecord.md5 && settings.syncDeletions);
+
+          if (shouldTrashLocal) {
             await this.app.vault.trash(localFile, true);
             delete settings.syncState[path];
             summary.deletedLocal++;
             summary.changedFiles.push(`🗑️(เครื่อง) ${path}`);
             changesSinceCheckpoint++;
-            log(`🗑️ ย้ายลงถังขยะในเครื่อง (ถูกลบบน Drive): ${path}`);
+            log(
+              direction === "pull-mirror"
+                ? `🗑️ ย้ายลงถังขยะในเครื่อง (ไม่มีบน Drive — โหมดยึด Drive เป็นหลัก): ${path}`
+                : `🗑️ ย้ายลงถังขยะในเครื่อง (ถูกลบบน Drive): ${path}`
+            );
           } else {
             emit("syncing", processed, total, `⬆️ อัปโหลดใหม่: ${path}`, `กำลังอัปโหลด (${processed}/${total})`);
             const content = await this.app.vault.readBinary(localFile);
@@ -518,13 +541,21 @@ export class SyncEngine {
           }
         } else if (!localFile && remoteEntry) {
           // CASE C: Exists ONLY on Remote
-          if (stateRecord && remoteEntry.md5 === stateRecord.md5 && settings.syncDeletions) {
+          const shouldTrashRemote =
+            direction === "push-mirror" ||
+            (direction === "two-way" && stateRecord && remoteEntry.md5 === stateRecord.md5 && settings.syncDeletions);
+
+          if (shouldTrashRemote) {
             await withRetry(() => this.drive.trashFile(remoteEntry.id), path);
             delete settings.syncState[path];
             summary.deletedRemote++;
             summary.changedFiles.push(`🗑️(Drive) ${path}`);
             changesSinceCheckpoint++;
-            log(`🗑️ ย้ายไฟล์บน Drive ลงถังขยะ (ถูกลบในเครื่อง): ${path}`);
+            log(
+              direction === "push-mirror"
+                ? `🗑️ ย้ายไฟล์บน Drive ลงถังขยะ (ไม่มีในเครื่อง — โหมดยึดเครื่องนี้เป็นหลัก): ${path}`
+                : `🗑️ ย้ายไฟล์บน Drive ลงถังขยะ (ถูกลบในเครื่อง): ${path}`
+            );
           } else {
             emit("syncing", processed, total, `⬇️ ดาวน์โหลดใหม่: ${path}`, `กำลังดาวน์โหลด (${processed}/${total})`);
             const buf = await withRetry(() => this.drive.downloadFile(remoteEntry.id), path);

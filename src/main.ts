@@ -8,6 +8,7 @@ import {
   formatRelativeTimeThai,
   GDriveSyncSettings,
   hasAuthCredentials,
+  SyncDirectionMode,
   SyncProgressState,
 } from "./types";
 
@@ -154,9 +155,25 @@ export default class GDriveSyncPlugin extends Plugin {
     // Commands
     this.addCommand({
       id: "gdrive-run-two-way-sync",
-      name: "ซิงก์ข้อมูล 2 ทางทันที (Run Two-Way Sync Now)",
+      name: "ซิงก์ข้อมูลทันที (ตามโหมดที่ตั้งไว้)",
       callback: async () => {
         await this.triggerSync(true);
+      },
+    });
+
+    this.addCommand({
+      id: "gdrive-run-push-mirror",
+      name: "⬆️ ซิงก์โดยยึดเครื่องนี้เป็นหลัก (Push Local -> Drive)",
+      callback: async () => {
+        await this.triggerSync(true, "push-mirror");
+      },
+    });
+
+    this.addCommand({
+      id: "gdrive-run-pull-mirror",
+      name: "⬇️ ซิงก์โดยยึด Google Drive เป็นหลัก (Pull Drive -> Local)",
+      callback: async () => {
+        await this.triggerSync(true, "pull-mirror");
       },
     });
 
@@ -329,7 +346,7 @@ export default class GDriveSyncPlugin extends Plugin {
     }
   }
 
-  public async triggerSync(isManual = true): Promise<void> {
+  public async triggerSync(isManual = true, overrideDirection?: SyncDirectionMode): Promise<void> {
     if (this.isSyncing) {
       if (isManual) new Notice("กำลังซิงก์ข้อมูลกับ Google Drive อยู่แล้ว ดูหลอดความคืบหน้าที่มุมจอได้เลยครับ");
       return;
@@ -365,7 +382,7 @@ export default class GDriveSyncPlugin extends Plugin {
         } else {
           this.updateStatusBar(`GDrive: ${state.message}`);
         }
-      });
+      }, overrideDirection);
 
       this.lastSyncLogs = result.logs;
       const timeStr = new Date().toLocaleTimeString("th-TH", { hour: "2-digit", minute: "2-digit" });

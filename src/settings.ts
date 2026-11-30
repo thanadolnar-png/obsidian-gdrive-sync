@@ -18,6 +18,7 @@ import {
   formatFullDateTimeThai,
   hasAuthCredentials,
   isAuthConnected,
+  SyncDirectionMode,
   SyncProgressState,
   SyncScopeMode,
 } from "./types";
@@ -749,7 +750,48 @@ export class GDriveSyncSettingTab extends PluginSettingTab {
     }
 
     // Section 3: Two-Way Sync Rules & Automation
-    containerEl.createEl("h3", { text: "3. รูปแบบการซิงก์ 2 ทาง & การแจ้งเตือน (Sync & Notifications)" });
+    containerEl.createEl("h3", { text: "3. ทิศทาง & รูปแบบการซิงก์ & การแจ้งเตือน (Sync & Notifications)" });
+
+    new Setting(containerEl)
+      .setClass("gdrive-stacked-setting")
+      .setName("ทิศทางการซิงก์ปกติของอุปกรณ์นี้ (Sync Direction Mode)")
+      .setDesc(
+        "• ซิงก์ 2 ทาง: อัปเดตทั้งขึ้นและลงอัตโนมัติ (ค่าเริ่มต้น)\n" +
+          "• ยึดเครื่องนี้เป็นหลัก (Local -> Drive): เหมาะกับคอมหลัก หลังจัดระเบียบ/ลบโฟลเดอร์เก่า ไม่ดึงของเก่าจาก Drive กลับมา\n" +
+          "• ยึด Drive เป็นหลัก (Drive -> Local): เหมาะกับมือถือ/iPad ที่ไม่ได้เปิดนาน ให้โหลดของใหม่จาก Drive มาทับของเก่าในเครื่อง"
+      )
+      .addDropdown((drop) =>
+        drop
+          .addOption("two-way", "🔄 ซิงก์ 2 ทางอัตโนมัติ (Two-Way Sync — แนะนำ)")
+          .addOption("push-mirror", "⬆️ ยึดเครื่องนี้เป็นหลัก (Push Local -> Drive เท่านั้น)")
+          .addOption("pull-mirror", "⬇️ ยึด Google Drive เป็นหลัก (Pull Drive -> Local เท่านั้น)")
+          .setValue(this.plugin.settings.syncDirectionMode || "two-way")
+          .onChange(async (value) => {
+            this.plugin.settings.syncDirectionMode = value as SyncDirectionMode;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setClass("gdrive-stacked-setting")
+      .setName("ซิงก์แบบยึดฝั่งเดียวเฉพาะรอบนี้ (One-Time Mirror Sync)")
+      .setDesc("ใช้กดซิงก์แบบกำหนดทิศทางเฉพาะรอบนี้ 1 ครั้ง โดยไม่เปลี่ยนโหมดปกติที่ตั้งไว้ด้านบน")
+      .addButton((btn) =>
+        btn
+          .setButtonText("⬆️ รอบนี้ยึดเครื่องนี้เป็นหลัก (Local -> Drive)")
+          .onClick(async () => {
+            await this.plugin.triggerSync(true, "push-mirror");
+            this.display();
+          })
+      )
+      .addButton((btn) =>
+        btn
+          .setButtonText("⬇️ รอบนี้ยึด Drive เป็นหลัก (Drive -> Local)")
+          .onClick(async () => {
+            await this.plugin.triggerSync(true, "pull-mirror");
+            this.display();
+          })
+      );
 
     new Setting(containerEl)
       .setClass("gdrive-stacked-setting")

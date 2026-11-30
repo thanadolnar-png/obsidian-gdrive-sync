@@ -1,6 +1,7 @@
 export type ConflictStrategy = "keep-both" | "prefer-newer" | "prefer-local" | "prefer-remote";
 export type AuthMode = "personal-script" | "oauth";
 export type SyncScopeMode = "all" | "selected";
+export type SyncDirectionMode = "two-way" | "push-mirror" | "pull-mirror";
 
 export const SHARED_HISTORY_FILENAME = ".gdrive-sync-history.json";
 
@@ -61,6 +62,7 @@ export interface GDriveSyncSettings {
   syncScopeMode: SyncScopeMode;
   selectedFolders: string[];
   includeRootFilesInSelectedMode: boolean;
+  syncDirectionMode: SyncDirectionMode;
 
   autoSyncIntervalMinutes: number;
   syncOnStartup: boolean;
@@ -96,6 +98,7 @@ export const DEFAULT_SETTINGS: GDriveSyncSettings = {
   syncScopeMode: "all",
   selectedFolders: [],
   includeRootFilesInSelectedMode: true,
+  syncDirectionMode: "two-way",
 
   autoSyncIntervalMinutes: 0,
   syncOnStartup: false,

@@ -394,6 +394,7 @@ var DEFAULT_SETTINGS = {
   syncScopeMode: "all",
   selectedFolders: [],
   includeRootFilesInSelectedMode: true,
+  syncDirectionMode: "two-way",
   autoSyncIntervalMinutes: 0,
   syncOnStartup: false,
   notifyOnAutoSync: true,
@@ -1182,9 +1183,10 @@ var SyncEngine = class {
     } catch {
     }
   }
-  async runTwoWaySync(onProgress) {
+  async runTwoWaySync(onProgress, overrideDirection) {
     this.abortRequested = false;
     const settings = this.getSettings();
+    const direction = overrideDirection || settings.syncDirectionMode || "two-way";
     const summary = {
       uploaded: 0,
       downloaded: 0,
@@ -1223,9 +1225,10 @@ var SyncEngine = class {
         "\u0E04\u0E38\u0E13\u0E40\u0E25\u0E37\u0E2D\u0E01\u0E42\u0E2B\u0E21\u0E14 '\u0E40\u0E25\u0E37\u0E2D\u0E01\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E40\u0E09\u0E1E\u0E32\u0E30\u0E1A\u0E32\u0E07\u0E42\u0E1F\u0E25\u0E40\u0E14\u0E2D\u0E23\u0E4C' \u0E41\u0E15\u0E48\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E15\u0E34\u0E4A\u0E01\u0E40\u0E25\u0E37\u0E2D\u0E01\u0E42\u0E1F\u0E25\u0E40\u0E14\u0E2D\u0E23\u0E4C\u0E43\u0E14\u0E40\u0E25\u0E22 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E15\u0E34\u0E4A\u0E01\u0E40\u0E25\u0E37\u0E2D\u0E01\u0E42\u0E1F\u0E25\u0E40\u0E14\u0E2D\u0E23\u0E4C\u0E43\u0E19\u0E2B\u0E19\u0E49\u0E32\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E01\u0E48\u0E2D\u0E19\u0E01\u0E14 Sync \u0E04\u0E23\u0E31\u0E1A"
       );
     }
+    const directionLabel = direction === "push-mirror" ? "\u2B06\uFE0F \u0E22\u0E36\u0E14\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E19\u0E35\u0E49\u0E40\u0E1B\u0E47\u0E19\u0E2B\u0E25\u0E31\u0E01 (Push Local -> Drive)" : direction === "pull-mirror" ? "\u2B07\uFE0F \u0E22\u0E36\u0E14 Google Drive \u0E40\u0E1B\u0E47\u0E19\u0E2B\u0E25\u0E31\u0E01 (Pull Drive -> Local)" : "\u{1F504} \u0E0B\u0E34\u0E07\u0E01\u0E4C 2 \u0E17\u0E32\u0E07 (Two-Way Sync)";
     emit("prepare", 0, 100, "", `\u0E01\u0E33\u0E25\u0E31\u0E07\u0E40\u0E15\u0E23\u0E35\u0E22\u0E21\u0E42\u0E1F\u0E25\u0E40\u0E14\u0E2D\u0E23\u0E4C "${vaultName}" \u0E1A\u0E19 Google Drive...`);
     log(
-      `\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19 Two-Way Sync \u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A Vault: "${vaultName}" (${settings.syncScopeMode === "selected" ? `\u0E42\u0E2B\u0E21\u0E14\u0E40\u0E25\u0E37\u0E2D\u0E01\u0E40\u0E09\u0E1E\u0E32\u0E30\u0E42\u0E1F\u0E25\u0E40\u0E14\u0E2D\u0E23\u0E4C: ${settings.selectedFolders.join(", ") || "(\u0E40\u0E09\u0E1E\u0E32\u0E30\u0E44\u0E1F\u0E25\u0E4C\u0E2B\u0E19\u0E49\u0E32\u0E41\u0E23\u0E01)"}` : "\u0E42\u0E2B\u0E21\u0E14\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E17\u0E31\u0E49\u0E07\u0E2B\u0E21\u0E14"})`
+      `\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19 ${directionLabel} \u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A Vault: "${vaultName}" (${settings.syncScopeMode === "selected" ? `\u0E42\u0E2B\u0E21\u0E14\u0E40\u0E25\u0E37\u0E2D\u0E01\u0E40\u0E09\u0E1E\u0E32\u0E30\u0E42\u0E1F\u0E25\u0E40\u0E14\u0E2D\u0E23\u0E4C: ${settings.selectedFolders.join(", ") || "(\u0E40\u0E09\u0E1E\u0E32\u0E30\u0E44\u0E1F\u0E25\u0E4C\u0E2B\u0E19\u0E49\u0E32\u0E41\u0E23\u0E01)"}` : "\u0E42\u0E2B\u0E21\u0E14\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E17\u0E31\u0E49\u0E07\u0E2B\u0E21\u0E14"})`
     );
     this.drive.clearCache();
     const vaultRootId = await this.drive.ensureVaultRootFolder(settings.remoteRootFolder, vaultName);
@@ -1325,7 +1328,9 @@ var SyncEngine = class {
           }
           const localChanged = !stateRecord || localMd5 !== stateRecord.md5;
           const remoteChanged = !stateRecord || remoteEntry.md5 !== stateRecord.md5;
-          if (localChanged && !remoteChanged) {
+          const shouldPush = direction === "push-mirror" || direction === "two-way" && localChanged && !remoteChanged;
+          const shouldPull = direction === "pull-mirror" || direction === "two-way" && !localChanged && remoteChanged;
+          if (shouldPush) {
             emit("syncing", processed, total, `\u2B06\uFE0F \u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14: ${path}`, `\u0E01\u0E33\u0E25\u0E31\u0E07\u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14 (${processed}/${total})`);
             const content = await this.app.vault.readBinary(localFile);
             const up = await withRetry(
@@ -1342,7 +1347,7 @@ var SyncEngine = class {
             summary.changedFiles.push(`\u2B06\uFE0F ${path}`);
             changesSinceCheckpoint++;
             log(`\u2B06\uFE0F \u0E2D\u0E31\u0E1B\u0E40\u0E14\u0E15\u0E02\u0E36\u0E49\u0E19 Drive: ${path}`);
-          } else if (!localChanged && remoteChanged) {
+          } else if (shouldPull) {
             emit("syncing", processed, total, `\u2B07\uFE0F \u0E14\u0E32\u0E27\u0E19\u0E4C\u0E42\u0E2B\u0E25\u0E14: ${path}`, `\u0E01\u0E33\u0E25\u0E31\u0E07\u0E14\u0E32\u0E27\u0E19\u0E4C\u0E42\u0E2B\u0E25\u0E14 (${processed}/${total})`);
             const buf = await withRetry(() => this.drive.downloadFile(remoteEntry.id), path);
             await this.app.vault.modifyBinary(localFile, buf);
@@ -1377,13 +1382,16 @@ var SyncEngine = class {
           }
         } else if (localFile && !remoteEntry) {
           const localMd5 = await this.getLocalMd5(localFile, stateRecord);
-          if (stateRecord && localMd5 === stateRecord.md5 && settings.syncDeletions) {
+          const shouldTrashLocal = direction === "pull-mirror" || direction === "two-way" && stateRecord && localMd5 === stateRecord.md5 && settings.syncDeletions;
+          if (shouldTrashLocal) {
             await this.app.vault.trash(localFile, true);
             delete settings.syncState[path];
             summary.deletedLocal++;
             summary.changedFiles.push(`\u{1F5D1}\uFE0F(\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07) ${path}`);
             changesSinceCheckpoint++;
-            log(`\u{1F5D1}\uFE0F \u0E22\u0E49\u0E32\u0E22\u0E25\u0E07\u0E16\u0E31\u0E07\u0E02\u0E22\u0E30\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07 (\u0E16\u0E39\u0E01\u0E25\u0E1A\u0E1A\u0E19 Drive): ${path}`);
+            log(
+              direction === "pull-mirror" ? `\u{1F5D1}\uFE0F \u0E22\u0E49\u0E32\u0E22\u0E25\u0E07\u0E16\u0E31\u0E07\u0E02\u0E22\u0E30\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07 (\u0E44\u0E21\u0E48\u0E21\u0E35\u0E1A\u0E19 Drive \u2014 \u0E42\u0E2B\u0E21\u0E14\u0E22\u0E36\u0E14 Drive \u0E40\u0E1B\u0E47\u0E19\u0E2B\u0E25\u0E31\u0E01): ${path}` : `\u{1F5D1}\uFE0F \u0E22\u0E49\u0E32\u0E22\u0E25\u0E07\u0E16\u0E31\u0E07\u0E02\u0E22\u0E30\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07 (\u0E16\u0E39\u0E01\u0E25\u0E1A\u0E1A\u0E19 Drive): ${path}`
+            );
           } else {
             emit("syncing", processed, total, `\u2B06\uFE0F \u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14\u0E43\u0E2B\u0E21\u0E48: ${path}`, `\u0E01\u0E33\u0E25\u0E31\u0E07\u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14 (${processed}/${total})`);
             const content = await this.app.vault.readBinary(localFile);
@@ -1400,13 +1408,16 @@ var SyncEngine = class {
             log(`\u2B06\uFE0F \u0E2D\u0E31\u0E1B\u0E42\u0E2B\u0E25\u0E14\u0E44\u0E1F\u0E25\u0E4C\u0E43\u0E2B\u0E21\u0E48\u0E02\u0E36\u0E49\u0E19 Drive: ${path}`);
           }
         } else if (!localFile && remoteEntry) {
-          if (stateRecord && remoteEntry.md5 === stateRecord.md5 && settings.syncDeletions) {
+          const shouldTrashRemote = direction === "push-mirror" || direction === "two-way" && stateRecord && remoteEntry.md5 === stateRecord.md5 && settings.syncDeletions;
+          if (shouldTrashRemote) {
             await withRetry(() => this.drive.trashFile(remoteEntry.id), path);
             delete settings.syncState[path];
             summary.deletedRemote++;
             summary.changedFiles.push(`\u{1F5D1}\uFE0F(Drive) ${path}`);
             changesSinceCheckpoint++;
-            log(`\u{1F5D1}\uFE0F \u0E22\u0E49\u0E32\u0E22\u0E44\u0E1F\u0E25\u0E4C\u0E1A\u0E19 Drive \u0E25\u0E07\u0E16\u0E31\u0E07\u0E02\u0E22\u0E30 (\u0E16\u0E39\u0E01\u0E25\u0E1A\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07): ${path}`);
+            log(
+              direction === "push-mirror" ? `\u{1F5D1}\uFE0F \u0E22\u0E49\u0E32\u0E22\u0E44\u0E1F\u0E25\u0E4C\u0E1A\u0E19 Drive \u0E25\u0E07\u0E16\u0E31\u0E07\u0E02\u0E22\u0E30 (\u0E44\u0E21\u0E48\u0E21\u0E35\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07 \u2014 \u0E42\u0E2B\u0E21\u0E14\u0E22\u0E36\u0E14\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E19\u0E35\u0E49\u0E40\u0E1B\u0E47\u0E19\u0E2B\u0E25\u0E31\u0E01): ${path}` : `\u{1F5D1}\uFE0F \u0E22\u0E49\u0E32\u0E22\u0E44\u0E1F\u0E25\u0E4C\u0E1A\u0E19 Drive \u0E25\u0E07\u0E16\u0E31\u0E07\u0E02\u0E22\u0E30 (\u0E16\u0E39\u0E01\u0E25\u0E1A\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07): ${path}`
+            );
           } else {
             emit("syncing", processed, total, `\u2B07\uFE0F \u0E14\u0E32\u0E27\u0E19\u0E4C\u0E42\u0E2B\u0E25\u0E14\u0E43\u0E2B\u0E21\u0E48: ${path}`, `\u0E01\u0E33\u0E25\u0E31\u0E07\u0E14\u0E32\u0E27\u0E19\u0E4C\u0E42\u0E2B\u0E25\u0E14 (${processed}/${total})`);
             const buf = await withRetry(() => this.drive.downloadFile(remoteEntry.id), path);
@@ -2046,7 +2057,26 @@ var GDriveSyncSettingTab = class extends import_obsidian4.PluginSettingTab {
         })
       );
     }
-    containerEl.createEl("h3", { text: "3. \u0E23\u0E39\u0E1B\u0E41\u0E1A\u0E1A\u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C 2 \u0E17\u0E32\u0E07 & \u0E01\u0E32\u0E23\u0E41\u0E08\u0E49\u0E07\u0E40\u0E15\u0E37\u0E2D\u0E19 (Sync & Notifications)" });
+    containerEl.createEl("h3", { text: "3. \u0E17\u0E34\u0E28\u0E17\u0E32\u0E07 & \u0E23\u0E39\u0E1B\u0E41\u0E1A\u0E1A\u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C & \u0E01\u0E32\u0E23\u0E41\u0E08\u0E49\u0E07\u0E40\u0E15\u0E37\u0E2D\u0E19 (Sync & Notifications)" });
+    new import_obsidian4.Setting(containerEl).setClass("gdrive-stacked-setting").setName("\u0E17\u0E34\u0E28\u0E17\u0E32\u0E07\u0E01\u0E32\u0E23\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E1B\u0E01\u0E15\u0E34\u0E02\u0E2D\u0E07\u0E2D\u0E38\u0E1B\u0E01\u0E23\u0E13\u0E4C\u0E19\u0E35\u0E49 (Sync Direction Mode)").setDesc(
+      "\u2022 \u0E0B\u0E34\u0E07\u0E01\u0E4C 2 \u0E17\u0E32\u0E07: \u0E2D\u0E31\u0E1B\u0E40\u0E14\u0E15\u0E17\u0E31\u0E49\u0E07\u0E02\u0E36\u0E49\u0E19\u0E41\u0E25\u0E30\u0E25\u0E07\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34 (\u0E04\u0E48\u0E32\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19)\n\u2022 \u0E22\u0E36\u0E14\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E19\u0E35\u0E49\u0E40\u0E1B\u0E47\u0E19\u0E2B\u0E25\u0E31\u0E01 (Local -> Drive): \u0E40\u0E2B\u0E21\u0E32\u0E30\u0E01\u0E31\u0E1A\u0E04\u0E2D\u0E21\u0E2B\u0E25\u0E31\u0E01 \u0E2B\u0E25\u0E31\u0E07\u0E08\u0E31\u0E14\u0E23\u0E30\u0E40\u0E1A\u0E35\u0E22\u0E1A/\u0E25\u0E1A\u0E42\u0E1F\u0E25\u0E40\u0E14\u0E2D\u0E23\u0E4C\u0E40\u0E01\u0E48\u0E32 \u0E44\u0E21\u0E48\u0E14\u0E36\u0E07\u0E02\u0E2D\u0E07\u0E40\u0E01\u0E48\u0E32\u0E08\u0E32\u0E01 Drive \u0E01\u0E25\u0E31\u0E1A\u0E21\u0E32\n\u2022 \u0E22\u0E36\u0E14 Drive \u0E40\u0E1B\u0E47\u0E19\u0E2B\u0E25\u0E31\u0E01 (Drive -> Local): \u0E40\u0E2B\u0E21\u0E32\u0E30\u0E01\u0E31\u0E1A\u0E21\u0E37\u0E2D\u0E16\u0E37\u0E2D/iPad \u0E17\u0E35\u0E48\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E40\u0E1B\u0E34\u0E14\u0E19\u0E32\u0E19 \u0E43\u0E2B\u0E49\u0E42\u0E2B\u0E25\u0E14\u0E02\u0E2D\u0E07\u0E43\u0E2B\u0E21\u0E48\u0E08\u0E32\u0E01 Drive \u0E21\u0E32\u0E17\u0E31\u0E1A\u0E02\u0E2D\u0E07\u0E40\u0E01\u0E48\u0E32\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07"
+    ).addDropdown(
+      (drop) => drop.addOption("two-way", "\u{1F504} \u0E0B\u0E34\u0E07\u0E01\u0E4C 2 \u0E17\u0E32\u0E07\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34 (Two-Way Sync \u2014 \u0E41\u0E19\u0E30\u0E19\u0E33)").addOption("push-mirror", "\u2B06\uFE0F \u0E22\u0E36\u0E14\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E19\u0E35\u0E49\u0E40\u0E1B\u0E47\u0E19\u0E2B\u0E25\u0E31\u0E01 (Push Local -> Drive \u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19)").addOption("pull-mirror", "\u2B07\uFE0F \u0E22\u0E36\u0E14 Google Drive \u0E40\u0E1B\u0E47\u0E19\u0E2B\u0E25\u0E31\u0E01 (Pull Drive -> Local \u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19)").setValue(this.plugin.settings.syncDirectionMode || "two-way").onChange(async (value) => {
+        this.plugin.settings.syncDirectionMode = value;
+        await this.plugin.saveSettings();
+      })
+    );
+    new import_obsidian4.Setting(containerEl).setClass("gdrive-stacked-setting").setName("\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E41\u0E1A\u0E1A\u0E22\u0E36\u0E14\u0E1D\u0E31\u0E48\u0E07\u0E40\u0E14\u0E35\u0E22\u0E27\u0E40\u0E09\u0E1E\u0E32\u0E30\u0E23\u0E2D\u0E1A\u0E19\u0E35\u0E49 (One-Time Mirror Sync)").setDesc("\u0E43\u0E0A\u0E49\u0E01\u0E14\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E41\u0E1A\u0E1A\u0E01\u0E33\u0E2B\u0E19\u0E14\u0E17\u0E34\u0E28\u0E17\u0E32\u0E07\u0E40\u0E09\u0E1E\u0E32\u0E30\u0E23\u0E2D\u0E1A\u0E19\u0E35\u0E49 1 \u0E04\u0E23\u0E31\u0E49\u0E07 \u0E42\u0E14\u0E22\u0E44\u0E21\u0E48\u0E40\u0E1B\u0E25\u0E35\u0E48\u0E22\u0E19\u0E42\u0E2B\u0E21\u0E14\u0E1B\u0E01\u0E15\u0E34\u0E17\u0E35\u0E48\u0E15\u0E31\u0E49\u0E07\u0E44\u0E27\u0E49\u0E14\u0E49\u0E32\u0E19\u0E1A\u0E19").addButton(
+      (btn) => btn.setButtonText("\u2B06\uFE0F \u0E23\u0E2D\u0E1A\u0E19\u0E35\u0E49\u0E22\u0E36\u0E14\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E19\u0E35\u0E49\u0E40\u0E1B\u0E47\u0E19\u0E2B\u0E25\u0E31\u0E01 (Local -> Drive)").onClick(async () => {
+        await this.plugin.triggerSync(true, "push-mirror");
+        this.display();
+      })
+    ).addButton(
+      (btn) => btn.setButtonText("\u2B07\uFE0F \u0E23\u0E2D\u0E1A\u0E19\u0E35\u0E49\u0E22\u0E36\u0E14 Drive \u0E40\u0E1B\u0E47\u0E19\u0E2B\u0E25\u0E31\u0E01 (Drive -> Local)").onClick(async () => {
+        await this.plugin.triggerSync(true, "pull-mirror");
+        this.display();
+      })
+    );
     new import_obsidian4.Setting(containerEl).setClass("gdrive-stacked-setting").setName("\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E44\u0E1F\u0E25\u0E4C\u0E16\u0E39\u0E01\u0E41\u0E01\u0E49\u0E0A\u0E19\u0E01\u0E31\u0E19\u0E17\u0E31\u0E49\u0E07 2 \u0E1D\u0E31\u0E48\u0E07 (Conflict Resolution)").setDesc("\u0E01\u0E33\u0E2B\u0E19\u0E14\u0E27\u0E34\u0E18\u0E35\u0E08\u0E31\u0E14\u0E01\u0E32\u0E23\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E44\u0E1F\u0E25\u0E4C\u0E40\u0E14\u0E35\u0E22\u0E27\u0E01\u0E31\u0E19\u0E16\u0E39\u0E01\u0E41\u0E01\u0E49\u0E44\u0E02\u0E17\u0E31\u0E49\u0E07\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E41\u0E25\u0E30\u0E1A\u0E19 Google Drive \u0E1E\u0E23\u0E49\u0E2D\u0E21\u0E01\u0E31\u0E19").addDropdown(
       (drop) => drop.addOption("keep-both", "\u0E40\u0E01\u0E47\u0E1A\u0E44\u0E27\u0E49\u0E17\u0E31\u0E49\u0E07\u0E04\u0E39\u0E48 \u2014 \u0E2A\u0E23\u0E49\u0E32\u0E07\u0E44\u0E1F\u0E25\u0E4C .conflict \u0E41\u0E22\u0E01\u0E44\u0E27\u0E49 (\u0E41\u0E19\u0E30\u0E19\u0E33)").addOption("prefer-newer", "\u0E22\u0E36\u0E14\u0E44\u0E1F\u0E25\u0E4C\u0E17\u0E35\u0E48\u0E21\u0E35\u0E40\u0E27\u0E25\u0E32\u0E41\u0E01\u0E49\u0E44\u0E02\u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14 (Newer Wins)").addOption("prefer-local", "\u0E22\u0E36\u0E14\u0E44\u0E1F\u0E25\u0E4C\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E40\u0E1B\u0E47\u0E19\u0E2B\u0E25\u0E31\u0E01\u0E40\u0E2A\u0E21\u0E2D (Local Wins)").addOption("prefer-remote", "\u0E22\u0E36\u0E14\u0E44\u0E1F\u0E25\u0E4C\u0E1A\u0E19 Google Drive \u0E40\u0E1B\u0E47\u0E19\u0E2B\u0E25\u0E31\u0E01\u0E40\u0E2A\u0E21\u0E2D (Remote Wins)").setValue(this.plugin.settings.conflictStrategy).onChange(async (value) => {
         this.plugin.settings.conflictStrategy = value;
@@ -2262,9 +2292,23 @@ var GDriveSyncPlugin = class extends import_obsidian5.Plugin {
     }
     this.addCommand({
       id: "gdrive-run-two-way-sync",
-      name: "\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25 2 \u0E17\u0E32\u0E07\u0E17\u0E31\u0E19\u0E17\u0E35 (Run Two-Way Sync Now)",
+      name: "\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E17\u0E31\u0E19\u0E17\u0E35 (\u0E15\u0E32\u0E21\u0E42\u0E2B\u0E21\u0E14\u0E17\u0E35\u0E48\u0E15\u0E31\u0E49\u0E07\u0E44\u0E27\u0E49)",
       callback: async () => {
         await this.triggerSync(true);
+      }
+    });
+    this.addCommand({
+      id: "gdrive-run-push-mirror",
+      name: "\u2B06\uFE0F \u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E42\u0E14\u0E22\u0E22\u0E36\u0E14\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E19\u0E35\u0E49\u0E40\u0E1B\u0E47\u0E19\u0E2B\u0E25\u0E31\u0E01 (Push Local -> Drive)",
+      callback: async () => {
+        await this.triggerSync(true, "push-mirror");
+      }
+    });
+    this.addCommand({
+      id: "gdrive-run-pull-mirror",
+      name: "\u2B07\uFE0F \u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E42\u0E14\u0E22\u0E22\u0E36\u0E14 Google Drive \u0E40\u0E1B\u0E47\u0E19\u0E2B\u0E25\u0E31\u0E01 (Pull Drive -> Local)",
+      callback: async () => {
+        await this.triggerSync(true, "pull-mirror");
       }
     });
     this.addCommand({
@@ -2410,7 +2454,7 @@ var GDriveSyncPlugin = class extends import_obsidian5.Plugin {
       this.registerInterval(this.autoSyncIntervalId);
     }
   }
-  async triggerSync(isManual = true) {
+  async triggerSync(isManual = true, overrideDirection) {
     if (this.isSyncing) {
       if (isManual) new import_obsidian5.Notice("\u0E01\u0E33\u0E25\u0E31\u0E07\u0E0B\u0E34\u0E07\u0E01\u0E4C\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E01\u0E31\u0E1A Google Drive \u0E2D\u0E22\u0E39\u0E48\u0E41\u0E25\u0E49\u0E27 \u0E14\u0E39\u0E2B\u0E25\u0E2D\u0E14\u0E04\u0E27\u0E32\u0E21\u0E04\u0E37\u0E1A\u0E2B\u0E19\u0E49\u0E32\u0E17\u0E35\u0E48\u0E21\u0E38\u0E21\u0E08\u0E2D\u0E44\u0E14\u0E49\u0E40\u0E25\u0E22\u0E04\u0E23\u0E31\u0E1A");
       return;
@@ -2441,7 +2485,7 @@ var GDriveSyncPlugin = class extends import_obsidian5.Plugin {
         } else {
           this.updateStatusBar(`GDrive: ${state.message}`);
         }
-      });
+      }, overrideDirection);
       this.lastSyncLogs = result.logs;
       const timeStr = (/* @__PURE__ */ new Date()).toLocaleTimeString("th-TH", { hour: "2-digit", minute: "2-digit" });
       liveNotice?.close();
